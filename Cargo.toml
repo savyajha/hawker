@@ -1,0 +1,13 @@
+[package]
+name = "hawker"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+jiff = { version = "1.1.1", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = "3.0.0"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

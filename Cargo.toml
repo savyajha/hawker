@@ -10,6 +10,7 @@ pulldown-cmark = "0.13.6"
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3.0.0"
 tera = { version = "2.4.0", features = ["glob_fs"] }
+toml = "1.2.3"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

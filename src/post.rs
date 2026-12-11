@@ -18,6 +18,7 @@ pub struct FrontMatter {
 pub struct Post {
     pub slug: String,
     pub front_matter: FrontMatter,
+    #[serde(skip)]
     pub body: String,
 }
 

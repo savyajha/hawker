@@ -6,8 +6,10 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 jiff = { version = "1.1.1", features = ["serde"] }
+pulldown-cmark = "0.13.6"
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3.0.0"
+tera = { version = "2.4.0", features = ["glob_fs"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

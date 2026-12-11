@@ -1,7 +1,7 @@
 use anyhow::Context;
 use std::path::Path;
 
-#[derive(Debug, serde:: Deserialize)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FrontMatter {
     pub title: String,
@@ -14,7 +14,7 @@ pub struct FrontMatter {
     pub draft: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Post {
     pub slug: String,
     pub front_matter: FrontMatter,

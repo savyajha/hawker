@@ -1,4 +1,4 @@
-use anyhow::Context;
+use crate::front_matter;
 use std::path::Path;
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
@@ -24,30 +24,19 @@ pub struct Page {
     pub section: Option<String>,
 }
 
-fn split_yaml_front_matter(text: &str) -> Option<(&str, &str)> {
-    text.strip_prefix("---\n")?.split_once("\n---\n")
-}
-
 impl Page {
     pub fn load(dir: &Path, section: Option<String>) -> anyhow::Result<Self> {
         let file_path = dir.join("index.md");
         let Some(slug) = dir.file_name().and_then(|name| name.to_str()) else {
             anyhow::bail!("Could not derive slug from {}", dir.display());
         };
-        let file_contents = std::fs::read_to_string(&file_path)
-            .with_context(|| format!("reading {}", file_path.display()))?;
 
-        let Some((yaml_raw, body)) = split_yaml_front_matter(&file_contents) else {
-            anyhow::bail!("no frontmatter in {}", file_path.display());
-        };
-
-        let front_matter: FrontMatter = serde_saphyr::from_str(yaml_raw)
-            .with_context(|| format!("parsing front matter in {}", file_path.display()))?;
+        let (front_matter, body) = front_matter::read::<FrontMatter>(&file_path)?;
 
         Ok(Self {
             slug: slug.to_owned(),
             front_matter,
-            body: body.to_owned(),
+            body,
             section,
         })
     }

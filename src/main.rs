@@ -1,12 +1,13 @@
 mod config;
 mod markdown;
-mod post;
+mod page;
+mod section;
 
 use std::{collections::BTreeMap, path::Path, path::PathBuf};
 
 use anyhow::Context;
 use config::load_config;
-use post::{Post, load_post};
+use page::Page;
 
 struct Renderer {
     tera: tera::Tera,
@@ -54,7 +55,7 @@ fn main() -> anyhow::Result<()> {
             .context("Could not get file type")?
             .is_dir()
         {
-            let post = load_post(&entry.path())?;
+            let post = Page::load(&entry.path(), Some("posts".to_owned()))?;
             if post.front_matter.draft && !include_drafts {
                 continue;
             }
@@ -63,7 +64,7 @@ fn main() -> anyhow::Result<()> {
     }
     posts.sort_by_key(|post| std::cmp::Reverse(post.front_matter.date));
 
-    let mut tags: BTreeMap<&str, Vec<&Post>> = BTreeMap::new();
+    let mut tags: BTreeMap<&str, Vec<&Page>> = BTreeMap::new();
     for post in &posts {
         for tag in &post.front_matter.tags {
             tags.entry(tag.as_str()).or_default().push(post);
@@ -85,10 +86,10 @@ fn main() -> anyhow::Result<()> {
 
     for post in &posts {
         let mut context = tera::Context::new();
-        context.insert("post", post);
+        context.insert("page", post);
         context.insert("content", &markdown::render(&post.body));
         renderer.write_page(
-            "post.html",
+            "page.html",
             &context,
             &Path::new("posts").join(&post.slug).join("index.html"),
         )?;

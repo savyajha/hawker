@@ -8,7 +8,7 @@ fn split_yaml_front_matter(text: &str) -> Option<(&str, &str)> {
 
 pub fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<(T, String)> {
     let file_contents =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
 
     let Some((yaml_raw, body)) = split_yaml_front_matter(&file_contents) else {
         anyhow::bail!("no frontmatter in {}", path.display());

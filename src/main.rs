@@ -3,6 +3,7 @@ mod front_matter;
 mod markdown;
 mod page;
 mod section;
+mod site;
 
 use std::{collections::BTreeMap, path::Path, path::PathBuf};
 
@@ -47,35 +48,25 @@ fn main() -> anyhow::Result<()> {
         Err(error) => return Err(error).context("clearing public/"),
     }
 
-    let mut posts = Vec::new();
-
-    for entry in std::fs::read_dir("content/posts").context("Could not read content/posts")? {
-        let entry = entry.context("reading an entry in content/posts")?;
-        if entry
-            .file_type()
-            .context("Could not get file type")?
-            .is_dir()
-        {
-            let post = Page::load(&entry.path(), Some("posts".to_owned()))?;
-            if post.front_matter.draft && !include_drafts {
-                continue;
-            }
-            posts.push(post);
-        }
-    }
-    posts.sort_by_key(|post| std::cmp::Reverse(post.front_matter.date));
-
+    let site = site::Site::load(Path::new("content"), include_drafts)?;
     let mut tags: BTreeMap<&str, Vec<&Page>> = BTreeMap::new();
-    for post in &posts {
+    for post in &site.pages {
         for tag in &post.front_matter.tags {
             tags.entry(tag.as_str()).or_default().push(post);
         }
     }
+    for tagged in tags.values_mut() {
+        tagged.sort_by_key(|page| std::cmp::Reverse(page.front_matter.date));
+    }
     let tag_names: Vec<&str> = tags.keys().copied().collect();
 
+    let dated_pages = site.dated_pages();
+    let sections: Vec<&section::Section> = site.sections.values().collect();
     let mut tera = tera::Tera::new();
     tera.global_context().insert("config", &config);
-    tera.global_context().insert("posts", &posts);
+    tera.global_context().insert("pages", &site.pages);
+    tera.global_context().insert("dated_pages", &dated_pages);
+    tera.global_context().insert("sections", &sections);
     tera.global_context().insert("tags", &tag_names);
     tera.load_from_glob("templates/**/*")
         .context("loading templates")?;
@@ -85,14 +76,25 @@ fn main() -> anyhow::Result<()> {
         output_dir: PathBuf::from("public"),
     };
 
-    for post in &posts {
+    for page in &site.pages {
         let mut context = tera::Context::new();
-        context.insert("page", post);
-        context.insert("content", &markdown::render(&post.body));
+        context.insert("page", page);
+        context.insert("content", &markdown::render(&page.body));
         renderer.write_page(
             "page.html",
             &context,
-            &Path::new("posts").join(&post.slug).join("index.html"),
+            &Path::new(page.url.trim_matches('/')).join("index.html"),
+        )?;
+    }
+
+    for (name, section) in &site.sections {
+        let mut context = tera::Context::new();
+        context.insert("section", section);
+        context.insert("pages", &site.section_pages(name)?);
+        renderer.write_page(
+            "section.html",
+            &context,
+            &Path::new(name).join("index.html"),
         )?;
     }
 

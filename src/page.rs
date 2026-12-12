@@ -22,6 +22,7 @@ pub struct Page {
     #[serde(skip)]
     pub body: String,
     pub section: Option<String>,
+    pub url: String,
 }
 
 impl Page {
@@ -32,12 +33,17 @@ impl Page {
         };
 
         let (front_matter, body) = front_matter::read::<FrontMatter>(&file_path)?;
+        let url = match &section {
+            Some(section) => format!("/{section}/{slug}/"),
+            None => format!("/{slug}/"),
+        };
 
         Ok(Self {
             slug: slug.to_owned(),
             front_matter,
             body,
             section,
+            url,
         })
     }
 }

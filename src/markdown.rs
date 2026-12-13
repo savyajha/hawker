@@ -1,5 +1,32 @@
+use crate::images::{Format, Images, Variant};
 use anyhow::Context;
 use pulldown_cmark::{Event, Options, Parser, Tag, html::push_html};
+use std::path::Path;
+
+pub struct Hooks<'a> {
+    pub tera: &'a tera::Tera,
+    pub images: &'a Images<'a>,
+    pub page_dir: &'a Path,
+}
+
+impl Hooks<'_> {
+    fn image_variants(&self, src: &str) -> anyhow::Result<Vec<Variant>> {
+        if src.contains("://") || src.starts_with('/') {
+            return Ok(Vec::new());
+        }
+        let source = self.page_dir.join(src);
+        if !source.is_file() {
+            anyhow::bail!("image {src} not found in {}", self.page_dir.display());
+        }
+
+        let mut variants = Vec::new();
+        for &width in &self.images.config.widths {
+            variants.push(self.images.request(&source, width, Format::Jpeg)?);
+        }
+        variants.dedup_by_key(|variant| variant.width);
+        Ok(variants)
+    }
+}
 
 fn collect_element<'a>(events: &mut impl Iterator<Item = Event<'a>>) -> Vec<Event<'a>> {
     let mut inner = Vec::new();
@@ -41,7 +68,7 @@ fn render_hook<'a>(
     Ok(Event::InlineHtml(html.into()))
 }
 
-pub fn render(markdown: &str, tera: &tera::Tera) -> anyhow::Result<String> {
+pub fn render(markdown: &str, hooks: &Hooks) -> anyhow::Result<String> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_FOOTNOTES);
@@ -56,11 +83,14 @@ pub fn render(markdown: &str, tera: &tera::Tera) -> anyhow::Result<String> {
                 dest_url, title, ..
             }) => {
                 let inner = collect_element(&mut parser);
+                let variants = hooks.image_variants(&dest_url)?;
                 let mut context = tera::Context::new();
                 context.insert("src", &*dest_url);
                 context.insert("alt", &plain_text(&inner));
                 context.insert("title", &*title);
-                events.push(render_hook(tera, "hooks/image.html", &context)?);
+                context.insert("variants", &variants);
+                context.insert("fallback", &variants.last());
+                events.push(render_hook(hooks.tera, "hooks/image.html", &context)?);
             }
             other => events.push(other),
         }

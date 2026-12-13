@@ -1,5 +1,6 @@
 mod config;
 mod front_matter;
+mod images;
 mod markdown;
 mod page;
 mod render;

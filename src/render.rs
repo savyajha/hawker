@@ -41,6 +41,11 @@ pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Re
         }
     }
 
+    let images = crate::images::Images {
+        config: &config.images,
+        output_dir,
+    };
+
     let mut tera = tera::Tera::new();
     tera.add_raw_template("hooks/image.html", include_str!("hooks/image.html"))
         .context("loading built-in templates")?;
@@ -49,7 +54,12 @@ pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Re
         .context("loading templates")?;
 
     for page in &mut site.pages {
-        page.content = markdown::render(&page.body, &tera)?;
+        let hooks = markdown::Hooks {
+            tera: &tera,
+            images: &images,
+            page_dir: &page.dir,
+        };
+        page.content = markdown::render(&page.body, &hooks)?;
     }
 
     let tags = site.tags();

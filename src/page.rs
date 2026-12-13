@@ -28,6 +28,8 @@ pub struct Page {
     pub content: String,
     #[serde(skip)]
     pub assets: Vec<PathBuf>,
+    #[serde(skip)]
+    pub dir: PathBuf,
 }
 
 impl Page {
@@ -60,6 +62,7 @@ impl Page {
             url,
             content: String::new(),
             assets,
+            dir: dir.to_path_buf(),
         })
     }
 }

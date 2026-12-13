@@ -2,7 +2,8 @@ use crate::page::Page;
 use crate::section::Section;
 use anyhow::Context;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DirectoryKind {
@@ -17,60 +18,66 @@ pub struct Site {
     pub sections: BTreeMap<String, Section>,
 }
 
-fn subdirectories(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    let mut subdirs = Vec::new();
-    for entry in
-        std::fs::read_dir(dir).with_context(|| format!("could not read {}", dir.display()))?
-    {
-        let subdir = entry.with_context(|| format!("reading an entry in {}", dir.display()))?;
-        if subdir.file_type()?.is_dir() {
-            subdirs.push(subdir.path());
-        }
-    }
-    subdirs.sort();
-    Ok(subdirs)
+fn has_subdirectory(dir: &Path) -> anyhow::Result<bool> {
+    Ok(std::fs::read_dir(dir)
+        .with_context(|| format!("could not read {}", dir.display()))?
+        .filter_map(Result::ok)
+        .any(|entry| entry.path().is_dir()))
 }
 
 fn classify(dir: &Path) -> anyhow::Result<DirectoryKind> {
     if dir.join("index.md").is_file() {
         return Ok(DirectoryKind::Page);
-    } else if dir.join("_index.md").is_file() || !subdirectories(dir)?.is_empty() {
+    } else if dir.join("_index.md").is_file() || has_subdirectory(dir)? {
         return Ok(DirectoryKind::Section);
     }
     Ok(DirectoryKind::Empty)
+}
+
+fn relative_path(content_dir: &Path, dir: &Path) -> anyhow::Result<String> {
+    let text = dir
+        .strip_prefix(content_dir)?
+        .to_str()
+        .with_context(|| format!("{} is not valid UTF-8", dir.display()))?;
+    Ok(text.to_owned())
+}
+
+fn section_of(content_dir: &Path, dir: &Path) -> anyhow::Result<Option<String>> {
+    let Some(parent) = dir.parent() else {
+        return Ok(None);
+    };
+    let path = relative_path(content_dir, parent)?;
+    Ok(if path.is_empty() { None } else { Some(path) })
 }
 
 impl Site {
     pub fn load(content_dir: &Path, include_drafts: bool) -> anyhow::Result<Self> {
         let mut pages: Vec<Page> = Vec::new();
         let mut sections: BTreeMap<String, Section> = BTreeMap::new();
-        for dir in subdirectories(content_dir)? {
-            match classify(&dir)? {
+        let mut walker = WalkDir::new(content_dir)
+            .min_depth(1)
+            .follow_links(true)
+            .sort_by_file_name()
+            .into_iter();
+
+        while let Some(entry) = walker.next() {
+            let entry = entry.with_context(|| format!("walking {}", content_dir.display()))?;
+            if !entry.file_type().is_dir() {
+                continue;
+            }
+            let dir = entry.path();
+
+            match classify(dir)? {
                 DirectoryKind::Page => {
-                    pages.push(Page::load(&dir, None)?);
+                    pages.push(Page::load(dir, section_of(content_dir, dir)?)?);
+                    walker.skip_current_dir();
                 }
                 DirectoryKind::Section => {
-                    let section = Section::load(&dir)?;
-                    for child in subdirectories(&dir)? {
-                        match classify(&child)? {
-                            DirectoryKind::Page => {
-                                pages.push(Page::load(&child, Some(section.slug.clone()))?);
-                            }
-                            DirectoryKind::Section => {
-                                anyhow::bail!(
-                                    "nested sections are not supported: {}",
-                                    child.display()
-                                );
-                            }
-                            DirectoryKind::Empty => {
-                                eprintln!("warning: skipping {}, no index.md", child.display());
-                            }
-                        }
-                    }
-                    sections.insert(section.slug.clone(), section);
+                    let path = relative_path(content_dir, dir)?;
+                    sections.insert(path.clone(), Section::load(dir, path)?);
                 }
                 DirectoryKind::Empty => {
-                    eprintln!("warning: skipping {}, no index.md", dir.display());
+                    eprintln!("warning: skipping {}: nothing to load", dir.display());
                 }
             }
         }
@@ -106,5 +113,18 @@ impl Site {
             .collect();
         pages.sort_by_key(|page| std::cmp::Reverse(page.front_matter.date));
         pages
+    }
+
+    pub fn tags(&self) -> BTreeMap<&str, Vec<&Page>> {
+        let mut tags: BTreeMap<&str, Vec<&Page>> = BTreeMap::new();
+        for page in &self.pages {
+            for tag in &page.front_matter.tags {
+                tags.entry(tag.as_str()).or_default().push(page);
+            }
+        }
+        for tagged in tags.values_mut() {
+            tagged.sort_by_key(|page| std::cmp::Reverse(page.front_matter.date));
+        }
+        tags
     }
 }

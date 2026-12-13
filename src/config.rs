@@ -2,12 +2,30 @@ use anyhow::Context;
 use std::path::Path;
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImageConfig {
+    pub widths: Vec<u32>,
+    pub jpeg_quality: u8,
+}
+
+impl Default for ImageConfig {
+    fn default() -> Self {
+        Self {
+            widths: vec![480, 768, 1200, 1600],
+            jpeg_quality: 80,
+        }
+    }
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub base_url: String,
     pub title: String,
     pub description: String,
     pub author: String,
+    #[serde(default)]
+    pub images: ImageConfig,
 }
 
 pub fn load_config(path: &Path) -> anyhow::Result<Config> {

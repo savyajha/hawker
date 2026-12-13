@@ -1,0 +1,111 @@
+use crate::config::Config;
+use crate::markdown;
+use crate::section::Section;
+use crate::site::Site;
+use anyhow::Context;
+use std::path::{Path, PathBuf};
+
+struct Renderer {
+    tera: tera::Tera,
+    output_dir: PathBuf,
+}
+
+impl Renderer {
+    fn write_page(
+        &self,
+        template: &str,
+        context: &tera::Context,
+        relative_output: &Path,
+    ) -> anyhow::Result<()> {
+        let path_file = self.output_dir.join(relative_output);
+        let page = self
+            .tera
+            .render(template, context)
+            .with_context(|| format!("rendering {template}"))?;
+        if let Some(path_dir) = &path_file.parent() {
+            std::fs::create_dir_all(path_dir)
+                .with_context(|| format!("failed to create directory {}", path_dir.display()))?;
+        }
+        std::fs::write(&path_file, page)
+            .with_context(|| format!("unable to write {}", path_file.display()))?;
+        Ok(())
+    }
+}
+
+pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Result<()> {
+    match std::fs::remove_dir_all(output_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("clearing {}", output_dir.display()));
+        }
+    }
+
+    let mut tera = tera::Tera::new();
+    tera.add_raw_template("hooks/image.html", include_str!("hooks/image.html"))
+        .context("loading built-in templates")?;
+    tera.global_context().insert("config", config);
+    tera.load_from_glob("templates/**/*")
+        .context("loading templates")?;
+
+    for page in &mut site.pages {
+        page.content = markdown::render(&page.body, &tera)?;
+    }
+
+    let tags = site.tags();
+    let tag_names: Vec<&str> = tags.keys().copied().collect();
+
+    let dated_pages = site.dated_pages();
+    let sections: Vec<&Section> = site.sections.values().collect();
+
+    tera.global_context().insert("pages", &site.pages);
+    tera.global_context().insert("dated_pages", &dated_pages);
+    tera.global_context().insert("sections", &sections);
+    tera.global_context().insert("tags", &tag_names);
+
+    let renderer = Renderer {
+        tera,
+        output_dir: output_dir.to_path_buf(),
+    };
+
+    for page in &site.pages {
+        let mut context = tera::Context::new();
+        context.insert("page", page);
+        context.insert("content", &page.content);
+        renderer.write_page(
+            "page.html",
+            &context,
+            &Path::new(page.url.trim_matches('/')).join("index.html"),
+        )?;
+    }
+
+    for (name, section) in &site.sections {
+        let mut context = tera::Context::new();
+        context.insert("section", section);
+        context.insert("pages", &site.section_pages(name)?);
+        renderer.write_page(
+            "section.html",
+            &context,
+            &Path::new(name).join("index.html"),
+        )?;
+    }
+
+    for (current_tag, tagged_posts) in &tags {
+        let mut context = tera::Context::new();
+        context.insert("tag", current_tag);
+        context.insert("tagged_posts", tagged_posts);
+        renderer.write_page(
+            "tag.html",
+            &context,
+            &Path::new("tags").join(current_tag).join("index.html"),
+        )?;
+    }
+
+    let empty = tera::Context::new();
+    renderer.write_page("index.html", &empty, Path::new("index.html"))?;
+    renderer.write_page("404.html", &empty, Path::new("404.html"))?;
+    renderer.write_page("sitemap.xml", &empty, Path::new("sitemap.xml"))?;
+    renderer.write_page("atom.xml", &empty, Path::new("atom.xml"))?;
+
+    Ok(())
+}

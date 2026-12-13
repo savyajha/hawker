@@ -1,5 +1,7 @@
 use crate::front_matter;
-use std::path::Path;
+use anyhow::Context;
+use std::path::{Path, PathBuf};
+use walkdir::WalkDir;
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -23,20 +25,32 @@ pub struct Page {
     pub body: String,
     pub section: Option<String>,
     pub url: String,
+    pub content: String,
+    #[serde(skip)]
+    pub assets: Vec<PathBuf>,
 }
 
 impl Page {
     pub fn load(dir: &Path, section: Option<String>) -> anyhow::Result<Self> {
         let file_path = dir.join("index.md");
-        let Some(slug) = dir.file_name().and_then(|name| name.to_str()) else {
-            anyhow::bail!("Could not derive slug from {}", dir.display());
-        };
-
+        let slug = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .with_context(|| format!("Could not derive slug from {}", dir.display()))?;
         let (front_matter, body) = front_matter::read::<FrontMatter>(&file_path)?;
         let url = match &section {
             Some(section) => format!("/{section}/{slug}/"),
             None => format!("/{slug}/"),
         };
+        let assets: Vec<PathBuf> = WalkDir::new(dir)
+            .min_depth(1)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_file())
+            .map(walkdir::DirEntry::into_path)
+            .filter(|path| path != &file_path)
+            .collect();
 
         Ok(Self {
             slug: slug.to_owned(),
@@ -44,6 +58,8 @@ impl Page {
             body,
             section,
             url,
+            content: String::new(),
+            assets,
         })
     }
 }

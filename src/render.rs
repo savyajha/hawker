@@ -3,6 +3,10 @@ use crate::markdown;
 use crate::section::Section;
 use crate::site::Site;
 use anyhow::Context;
+use rayon::{
+    self,
+    iter::{IntoParallelRefMutIterator, ParallelIterator},
+};
 use std::path::{Path, PathBuf};
 
 struct Renderer {
@@ -53,14 +57,17 @@ pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Re
     tera.load_from_glob("templates/**/*")
         .context("loading templates")?;
 
-    for page in &mut site.pages {
-        let hooks = markdown::Hooks {
-            tera: &tera,
-            images: &images,
-            page_dir: &page.dir,
-        };
-        page.content = markdown::render(&page.body, &hooks)?;
-    }
+    site.pages
+        .par_iter_mut()
+        .try_for_each(|page| -> anyhow::Result<()> {
+            let hooks = markdown::Hooks {
+                tera: &tera,
+                images: &images,
+                page_dir: &page.dir,
+            };
+            page.content = markdown::render(&page.body, &hooks)?;
+            Ok(())
+        })?;
 
     let tags = site.tags();
     let tag_names: Vec<&str> = tags.keys().copied().collect();

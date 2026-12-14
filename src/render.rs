@@ -36,6 +36,26 @@ impl Renderer {
     }
 }
 
+fn copy_static(static_dir: &Path, output_dir: &Path) -> anyhow::Result<()> {
+    if !static_dir.is_dir() {
+        return Ok(());
+    }
+    for entry in walkdir::WalkDir::new(static_dir).follow_links(true) {
+        let entry = entry.with_context(|| format!("walking {}", static_dir.display()))?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let target = output_dir.join(entry.path().strip_prefix(static_dir)?);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating parents for {}", target.display()))?;
+        }
+        std::fs::copy(entry.path(), &target)
+            .with_context(|| format!("copying {}", entry.path().display()))?;
+    }
+    Ok(())
+}
+
 pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Result<()> {
     match std::fs::remove_dir_all(output_dir) {
         Ok(()) => {}
@@ -44,6 +64,8 @@ pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Re
             return Err(error).with_context(|| format!("clearing {}", output_dir.display()));
         }
     }
+
+    copy_static(Path::new("static"), output_dir)?;
 
     let images = crate::images::Images {
         config: &config.images,

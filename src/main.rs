@@ -1,3 +1,4 @@
+mod assets;
 mod config;
 mod files;
 mod front_matter;
@@ -7,6 +8,7 @@ mod page;
 mod render;
 mod section;
 mod site;
+mod styles;
 
 use config::load_config;
 use std::path::Path;

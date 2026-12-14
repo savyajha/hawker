@@ -3,6 +3,7 @@ use crate::files;
 use crate::markdown;
 use crate::section::Section;
 use crate::site::Site;
+use crate::styles;
 use anyhow::Context;
 use rayon::{
     self,
@@ -55,6 +56,7 @@ pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Re
     }
 
     copy_static(Path::new("static"), output_dir)?;
+    let stylesheet = styles::build(Path::new("assets/css/styles.css"), output_dir)?;
 
     let images = crate::images::Images {
         config: &config.images,
@@ -66,6 +68,7 @@ pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Re
     tera.add_raw_template("hooks/image.html", include_str!("hooks/image.html"))
         .context("loading built-in templates")?;
     tera.global_context().insert("config", config);
+    tera.global_context().insert("stylesheet", &stylesheet);
     tera.load_from_glob("templates/**/*")
         .context("loading templates")?;
 

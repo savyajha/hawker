@@ -1,5 +1,5 @@
 use crate::config::ImageConfig;
-use crate::files;
+use crate::{assets, files};
 use anyhow::Context;
 use image::DynamicImage;
 use image::codecs::{avif::AvifEncoder, jpeg::JpegEncoder};
@@ -89,20 +89,16 @@ impl Images<'_> {
 
         let mut hasher = blake3::Hasher::new();
         hasher.update(&bytes);
-        hasher.update(
-            format!(
-                "v{CACHE_VERSION}:{}:{width}:{quality}:{settings}",
-                format.extension()
-            )
-            .as_bytes(),
+        let key = format!(
+            "v{CACHE_VERSION}:{}:{width}:{quality}:{settings}",
+            format.extension()
         );
-        let hash = hasher.finalize().to_hex();
-
-        let stem = source
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .with_context(|| format!("{} has no usable file name", source.display()))?;
-        let name = format!("{stem}-{width}.{}.{}", &hash[..12], format.extension());
+        let hash = assets::short_hash(&[&bytes, key.as_bytes()]);
+        let name = format!(
+            "{}-{width}.{hash}.{}",
+            assets::stem(source)?,
+            format.extension()
+        );
 
         let output = self.output_dir.join("images").join(&name);
         let cached = self.cache_dir.join(&name);

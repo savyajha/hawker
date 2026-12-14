@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::files;
 use crate::markdown;
 use crate::section::Section;
 use crate::site::Site;
@@ -21,18 +22,11 @@ impl Renderer {
         context: &tera::Context,
         relative_output: &Path,
     ) -> anyhow::Result<()> {
-        let path_file = self.output_dir.join(relative_output);
         let page = self
             .tera
             .render(template, context)
             .with_context(|| format!("rendering {template}"))?;
-        if let Some(path_dir) = &path_file.parent() {
-            std::fs::create_dir_all(path_dir)
-                .with_context(|| format!("failed to create directory {}", path_dir.display()))?;
-        }
-        std::fs::write(&path_file, page)
-            .with_context(|| format!("unable to write {}", path_file.display()))?;
-        Ok(())
+        files::write(&self.output_dir.join(relative_output), page.as_bytes())
     }
 }
 
@@ -46,12 +40,7 @@ fn copy_static(static_dir: &Path, output_dir: &Path) -> anyhow::Result<()> {
             continue;
         }
         let target = output_dir.join(entry.path().strip_prefix(static_dir)?);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating parents for {}", target.display()))?;
-        }
-        std::fs::copy(entry.path(), &target)
-            .with_context(|| format!("copying {}", entry.path().display()))?;
+        files::copy(entry.path(), &target)?;
     }
     Ok(())
 }
@@ -70,6 +59,7 @@ pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Re
     let images = crate::images::Images {
         config: &config.images,
         output_dir,
+        cache_dir: Path::new(".hawker-cache/images"),
     };
 
     let mut tera = tera::Tera::new();

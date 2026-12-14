@@ -1,10 +1,13 @@
 use crate::config::ImageConfig;
+use crate::files;
 use anyhow::Context;
 use image::DynamicImage;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use std::io::Cursor;
 use std::path::Path;
+
+const CACHE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -41,6 +44,7 @@ pub struct Variant {
 pub struct Images<'a> {
     pub config: &'a ImageConfig,
     pub output_dir: &'a Path,
+    pub cache_dir: &'a Path,
 }
 
 fn scaled_height(source_width: u32, source_height: u32, width: u32) -> u32 {
@@ -54,14 +58,6 @@ fn encode_jpeg(image: DynamicImage, quality: u8) -> anyhow::Result<Vec<u8>> {
     let encoder = JpegEncoder::new_with_quality(&mut bytes, quality);
     image.into_rgb8().write_with_encoder(encoder)?;
     Ok(bytes)
-}
-
-fn write_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
-    std::fs::write(path, contents).with_context(|| format!("writing {}", path.display()))
 }
 
 impl Images<'_> {
@@ -81,7 +77,9 @@ impl Images<'_> {
 
         let mut hasher = blake3::Hasher::new();
         hasher.update(&bytes);
-        hasher.update(format!("{}:{width}:{quality}", format.extension()).as_bytes());
+        hasher.update(
+            format!("v{CACHE_VERSION}:{}:{width}:{quality}", format.extension()).as_bytes(),
+        );
         let hash = hasher.finalize().to_hex();
 
         let stem = source
@@ -91,16 +89,20 @@ impl Images<'_> {
         let name = format!("{stem}-{width}.{}.{}", &hash[..12], format.extension());
 
         let output = self.output_dir.join("images").join(&name);
+        let cached = self.cache_dir.join(&name);
         if !output.is_file() {
-            let image = image::load_from_memory(&bytes)
-                .with_context(|| format!("decoding {}", source.display()))?;
-            let resized = image.resize_exact(width, height, FilterType::Lanczos3);
-            let encoded = match format {
-                Format::Jpeg => encode_jpeg(resized, quality),
-                Format::Avif => anyhow::bail!("AVIF encoding is not implemented yet"),
+            if !cached.is_file() {
+                let image = image::load_from_memory(&bytes)
+                    .with_context(|| format!("decoding {}", source.display()))?;
+                let resized = image.resize_exact(width, height, FilterType::Lanczos3);
+                let encoded = match format {
+                    Format::Jpeg => encode_jpeg(resized, quality),
+                    Format::Avif => anyhow::bail!("AVIF encoding is not implemented yet"),
+                }
+                .with_context(|| format!("encoding {}", source.display()))?;
+                files::write_atomically(&cached, &encoded)?;
             }
-            .with_context(|| format!("encoding {}", source.display()))?;
-            write_file(&output, &encoded)?;
+            files::copy(&cached, &output)?;
         }
 
         Ok(Variant {

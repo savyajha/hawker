@@ -4,3 +4,4 @@
 /templates
 hawker.toml
 /static
+/.hawker-cache

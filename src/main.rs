@@ -1,4 +1,5 @@
 mod config;
+mod files;
 mod front_matter;
 mod images;
 mod markdown;

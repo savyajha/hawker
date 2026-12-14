@@ -3,8 +3,9 @@ use anyhow::Context;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+const WORDS_PER_MINUTE: usize = 200;
+
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct FrontMatter {
     pub title: String,
     pub date: Option<jiff::civil::Date>,
@@ -15,6 +16,8 @@ pub struct FrontMatter {
     pub cover_credit_url: Option<String>,
     #[serde(default)]
     pub draft: bool,
+    #[serde(flatten)]
+    pub extra: front_matter::Extra,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -30,6 +33,7 @@ pub struct Page {
     pub assets: Vec<PathBuf>,
     #[serde(skip)]
     pub dir: PathBuf,
+    pub reading_time: usize,
 }
 
 impl Page {
@@ -40,6 +44,11 @@ impl Page {
             .and_then(|name| name.to_str())
             .with_context(|| format!("Could not derive slug from {}", dir.display()))?;
         let (front_matter, body) = front_matter::read::<FrontMatter>(&file_path)?;
+        let reading_time = body
+            .split_whitespace()
+            .count()
+            .div_ceil(WORDS_PER_MINUTE)
+            .max(1);
         let url = match &section {
             Some(section) => format!("/{section}/{slug}/"),
             None => format!("/{slug}/"),
@@ -63,6 +72,7 @@ impl Page {
             content: String::new(),
             assets,
             dir: dir.to_path_buf(),
+            reading_time,
         })
     }
 }

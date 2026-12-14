@@ -1,3 +1,5 @@
+use crate::config::FrontMatterConfig;
+use crate::front_matter;
 use crate::page::Page;
 use crate::section::Section;
 use anyhow::Context;
@@ -51,7 +53,12 @@ fn section_of(content_dir: &Path, dir: &Path) -> anyhow::Result<Option<String>> 
 }
 
 impl Site {
-    pub fn load(content_dir: &Path, include_drafts: bool) -> anyhow::Result<Self> {
+    pub fn load(
+        content_dir: &Path,
+        include_drafts: bool,
+        settings: &FrontMatterConfig,
+    ) -> anyhow::Result<Self> {
+        let allowed = settings.extra_keys.as_deref();
         let mut pages: Vec<Page> = Vec::new();
         let mut sections: BTreeMap<String, Section> = BTreeMap::new();
         let mut walker = WalkDir::new(content_dir)
@@ -69,12 +76,24 @@ impl Site {
 
             match classify(dir)? {
                 DirectoryKind::Page => {
-                    pages.push(Page::load(dir, section_of(content_dir, dir)?)?);
+                    let page = Page::load(dir, section_of(content_dir, dir)?)?;
+                    front_matter::check_extra_keys(
+                        &page.front_matter.extra,
+                        allowed,
+                        &dir.join("index.md"),
+                    )?;
+                    pages.push(page);
                     walker.skip_current_dir();
                 }
                 DirectoryKind::Section => {
                     let path = relative_path(content_dir, dir)?;
-                    sections.insert(path.clone(), Section::load(dir, path)?);
+                    let section = Section::load(dir, path.clone())?;
+                    front_matter::check_extra_keys(
+                        &section.front_matter.extra,
+                        allowed,
+                        &dir.join("_index.md"),
+                    )?;
+                    sections.insert(path, section);
                 }
                 DirectoryKind::Empty => {
                     eprintln!("warning: skipping {}: nothing to load", dir.display());
@@ -100,7 +119,7 @@ impl Site {
         } else if dated == 0 {
             pages.sort_by(|a, b| a.front_matter.title.cmp(&b.front_matter.title));
         } else {
-            anyhow::bail!("section {name} mixes dated and undated pages")
+            anyhow::bail!("section {name} mixes dated and undated pages");
         }
         Ok(pages)
     }

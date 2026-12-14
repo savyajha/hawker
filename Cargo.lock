@@ -711,6 +711,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde-saphyr",
+ "serde_json",
  "tera",
  "toml",
  "walkdir",

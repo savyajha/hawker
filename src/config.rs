@@ -1,6 +1,12 @@
 use anyhow::Context;
 use std::path::Path;
 
+#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FrontMatterConfig {
+    pub extra_keys: Option<Vec<String>>,
+}
+
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ImageConfig {
@@ -30,6 +36,10 @@ pub struct Config {
     pub author: String,
     #[serde(default)]
     pub images: ImageConfig,
+    #[serde(default)]
+    pub extra: toml::Table,
+    #[serde(default)]
+    pub front_matter: FrontMatterConfig,
 }
 
 pub fn load_config(path: &Path) -> anyhow::Result<Config> {

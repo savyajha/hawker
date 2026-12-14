@@ -5,10 +5,7 @@ use crate::section::Section;
 use crate::site::Site;
 use crate::styles;
 use anyhow::Context;
-use rayon::{
-    self,
-    iter::{IntoParallelRefMutIterator, ParallelIterator},
-};
+use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 
 struct Renderer {
@@ -84,6 +81,18 @@ pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Re
             Ok(())
         })?;
 
+    site.sections
+        .par_iter_mut()
+        .try_for_each(|(_, section)| -> anyhow::Result<()> {
+            let hooks = markdown::Hooks {
+                tera: &tera,
+                images: &images,
+                page_dir: &section.dir,
+            };
+            section.content = markdown::render(&section.body, &hooks)?;
+            Ok(())
+        })?;
+
     let tags = site.tags();
     let tag_names: Vec<&str> = tags.keys().copied().collect();
 
@@ -100,38 +109,43 @@ pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Re
         output_dir: output_dir.to_path_buf(),
     };
 
-    for page in &site.pages {
-        let mut context = tera::Context::new();
-        context.insert("page", page);
-        context.insert("content", &page.content);
-        renderer.write_page(
-            "page.html",
-            &context,
-            &Path::new(page.url.trim_matches('/')).join("index.html"),
-        )?;
-    }
+    site.pages
+        .par_iter()
+        .try_for_each(|page| -> anyhow::Result<()> {
+            let mut context = tera::Context::new();
+            context.insert("page", page);
+            context.insert("content", &page.content);
+            renderer.write_page(
+                "page.html",
+                &context,
+                &Path::new(page.url.trim_matches('/')).join("index.html"),
+            )
+        })?;
 
-    for (name, section) in &site.sections {
-        let mut context = tera::Context::new();
-        context.insert("section", section);
-        context.insert("pages", &site.section_pages(name)?);
-        renderer.write_page(
-            "section.html",
-            &context,
-            &Path::new(name).join("index.html"),
-        )?;
-    }
+    site.sections
+        .par_iter()
+        .try_for_each(|(name, section)| -> anyhow::Result<()> {
+            let mut context = tera::Context::new();
+            context.insert("section", section);
+            context.insert("pages", &site.section_pages(name)?);
+            renderer.write_page(
+                "section.html",
+                &context,
+                &Path::new(name).join("index.html"),
+            )
+        })?;
 
-    for (current_tag, tagged_posts) in &tags {
-        let mut context = tera::Context::new();
-        context.insert("tag", current_tag);
-        context.insert("tagged_posts", tagged_posts);
-        renderer.write_page(
-            "tag.html",
-            &context,
-            &Path::new("tags").join(current_tag).join("index.html"),
-        )?;
-    }
+    tags.par_iter()
+        .try_for_each(|(current_tag, tagged_posts)| -> anyhow::Result<()> {
+            let mut context = tera::Context::new();
+            context.insert("tag", current_tag);
+            context.insert("tagged_posts", tagged_posts);
+            renderer.write_page(
+                "tag.html",
+                &context,
+                &Path::new("tags").join(current_tag).join("index.html"),
+            )
+        })?;
 
     let empty = tera::Context::new();
     renderer.write_page("index.html", &empty, Path::new("index.html"))?;

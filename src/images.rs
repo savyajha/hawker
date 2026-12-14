@@ -2,7 +2,7 @@ use crate::config::ImageConfig;
 use crate::files;
 use anyhow::Context;
 use image::DynamicImage;
-use image::codecs::jpeg::JpegEncoder;
+use image::codecs::{avif::AvifEncoder, jpeg::JpegEncoder};
 use image::imageops::FilterType;
 use std::io::Cursor;
 use std::path::Path;
@@ -60,6 +60,13 @@ fn encode_jpeg(image: DynamicImage, quality: u8) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn encode_avif(image: DynamicImage, quality: u8, speed: u8) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let encoder = AvifEncoder::new_with_speed_quality(&mut bytes, speed, quality);
+    image.into_rgb8().write_with_encoder(encoder)?;
+    Ok(bytes)
+}
+
 impl Images<'_> {
     pub fn request(&self, source: &Path, width: u32, format: Format) -> anyhow::Result<Variant> {
         let bytes =
@@ -75,10 +82,19 @@ impl Images<'_> {
             Format::Avif => self.config.avif_quality,
         };
 
+        let settings = match format {
+            Format::Jpeg => format!("q{}", self.config.jpeg_quality),
+            Format::Avif => format!("q{}s{}", self.config.avif_quality, self.config.avif_speed),
+        };
+
         let mut hasher = blake3::Hasher::new();
         hasher.update(&bytes);
         hasher.update(
-            format!("v{CACHE_VERSION}:{}:{width}:{quality}", format.extension()).as_bytes(),
+            format!(
+                "v{CACHE_VERSION}:{}:{width}:{quality}:{settings}",
+                format.extension()
+            )
+            .as_bytes(),
         );
         let hash = hasher.finalize().to_hex();
 
@@ -97,7 +113,7 @@ impl Images<'_> {
                 let resized = image.resize_exact(width, height, FilterType::Lanczos3);
                 let encoded = match format {
                     Format::Jpeg => encode_jpeg(resized, quality),
-                    Format::Avif => anyhow::bail!("AVIF encoding is not implemented yet"),
+                    Format::Avif => encode_avif(resized, quality, self.config.avif_speed),
                 }
                 .with_context(|| format!("encoding {}", source.display()))?;
                 files::write_atomically(&cached, &encoded)?;

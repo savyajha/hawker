@@ -9,8 +9,14 @@ pub struct Hooks<'a> {
     pub page_dir: &'a Path,
 }
 
+#[derive(serde::Serialize)]
+pub struct Source {
+    pub mimetype: &'static str,
+    pub variants: Vec<Variant>,
+}
+
 impl Hooks<'_> {
-    fn image_variants(&self, src: &str) -> anyhow::Result<Vec<Variant>> {
+    fn image_sources(&self, src: &str) -> anyhow::Result<Vec<Source>> {
         if src.contains("://") || src.starts_with('/') {
             return Ok(Vec::new());
         }
@@ -19,12 +25,19 @@ impl Hooks<'_> {
             anyhow::bail!("image {src} not found in {}", self.page_dir.display());
         }
 
-        let mut variants = Vec::new();
-        for &width in &self.images.config.widths {
-            variants.push(self.images.request(&source, width, Format::Jpeg)?);
+        let mut sources = Vec::new();
+        for format in [Format::Avif, Format::Jpeg] {
+            let mut variants = Vec::new();
+            for &width in &self.images.config.widths {
+                variants.push(self.images.request(&source, width, format)?);
+            }
+            variants.dedup_by_key(|variant| variant.width);
+            sources.push(Source {
+                mimetype: format.mimetype(),
+                variants,
+            });
         }
-        variants.dedup_by_key(|variant| variant.width);
-        Ok(variants)
+        Ok(sources)
     }
 }
 
@@ -83,13 +96,14 @@ pub fn render(markdown: &str, hooks: &Hooks) -> anyhow::Result<String> {
                 dest_url, title, ..
             }) => {
                 let inner = collect_element(&mut parser);
-                let variants = hooks.image_variants(&dest_url)?;
+                let sources = hooks.image_sources(&dest_url)?;
+                let fallback = sources.last().and_then(|source| source.variants.last());
                 let mut context = tera::Context::new();
                 context.insert("src", &*dest_url);
                 context.insert("alt", &plain_text(&inner));
                 context.insert("title", &*title);
-                context.insert("variants", &variants);
-                context.insert("fallback", &variants.last());
+                context.insert("sources", &sources);
+                context.insert("fallback", &fallback);
                 events.push(render_hook(hooks.tera, "hooks/image.html", &context)?);
             }
             other => events.push(other),

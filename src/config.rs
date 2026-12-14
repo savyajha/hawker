@@ -7,6 +7,7 @@ pub struct ImageConfig {
     pub widths: Vec<u32>,
     pub jpeg_quality: u8,
     pub avif_quality: u8,
+    pub avif_speed: u8,
 }
 
 impl Default for ImageConfig {
@@ -15,6 +16,7 @@ impl Default for ImageConfig {
             widths: vec![480, 768, 1200, 1600],
             jpeg_quality: 80,
             avif_quality: 70,
+            avif_speed: 6,
         }
     }
 }

@@ -5,3 +5,4 @@
 hawker.toml
 /static
 /.hawker-cache
+/assets

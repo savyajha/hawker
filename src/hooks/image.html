@@ -1,9 +1,12 @@
-{% if variants -%}
-<img src="{{ fallback.url }}"
-     srcset="{% for variant in variants %}{{ variant.url }} {{ variant.width }}w{% if not loop.last %}, {% endif %}{% endfor %}"
-     sizes="100vw"
-     width="{{ fallback.width }}" height="{{ fallback.height }}"
-     alt="{{ alt }}"{% if title %} title="{{ title }}"{% endif %}>
+{% if sources -%}
+<picture>
+  {%- for source in sources %}
+  <source type="{{ source.mimetype }}" sizes="100vw"
+          srcset="{% for variant in source.variants %}{{ variant.url }} {{ variant.width }}w{% if not loop.last %}, {% endif %}{% endfor %}">
+  {%- endfor %}
+  <img src="{{ fallback.url }}" width="{{ fallback.width }}" height="{{ fallback.height }}"
+       alt="{{ alt }}"{% if title %} title="{{ title }}"{% endif %}>
+</picture>
 {%- else -%}
 <img src="{{ src }}" alt="{{ alt }}"{% if title %} title="{{ title }}"{% endif %}>
 {%- endif -%}

@@ -1,6 +1,7 @@
 mod assets;
 mod config;
 mod files;
+mod filters;
 mod front_matter;
 mod images;
 mod markdown;

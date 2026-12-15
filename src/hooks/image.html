@@ -1,3 +1,5 @@
+{#- An image alone in its paragraph arrives with `block` set and no <p> around it, so one is written here. -#}
+{% if block %}<p>{% endif -%}
 {% if sources -%}
 <picture>
   {%- for source in sources %}
@@ -10,3 +12,5 @@
 {%- else -%}
 <img src="{{ src }}" alt="{{ alt }}"{% if title %} title="{{ title }}"{% endif %}>
 {%- endif -%}
+{% if block %}</p>
+{% endif -%}

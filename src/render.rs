@@ -1,12 +1,15 @@
-use crate::config::Config;
 use crate::files;
+use crate::images::Format;
 use crate::markdown;
 use crate::section::Section;
 use crate::site::Site;
 use crate::styles;
+use crate::{config::Config, filters};
 use anyhow::Context;
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
+
+const CARD_WIDTH: u32 = 1200;
 
 struct Renderer {
     tera: tera::Tera,
@@ -43,6 +46,19 @@ fn copy_static(static_dir: &Path, output_dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn load_templates(config: &Config, stylesheet: &str) -> anyhow::Result<tera::Tera> {
+    let mut tera = tera::Tera::new();
+    tera.register_filter("date", filters::date);
+    tera.register_filter("json_encode", filters::json_encode);
+    tera.add_raw_template("hooks/image.html", include_str!("hooks/image.html"))
+        .context("loading built-in templates")?;
+    tera.global_context().insert("config", config);
+    tera.global_context().insert("stylesheet", &stylesheet);
+    tera.load_from_glob("templates/**/*")
+        .context("loading templates")?;
+    Ok(tera)
+}
+
 pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Result<()> {
     match std::fs::remove_dir_all(output_dir) {
         Ok(()) => {}
@@ -61,13 +77,7 @@ pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Re
         cache_dir: Path::new(".hawker-cache/images"),
     };
 
-    let mut tera = tera::Tera::new();
-    tera.add_raw_template("hooks/image.html", include_str!("hooks/image.html"))
-        .context("loading built-in templates")?;
-    tera.global_context().insert("config", config);
-    tera.global_context().insert("stylesheet", &stylesheet);
-    tera.load_from_glob("templates/**/*")
-        .context("loading templates")?;
+    let mut tera = load_templates(config, &stylesheet)?;
 
     site.pages
         .par_iter_mut()
@@ -76,8 +86,13 @@ pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Re
                 tera: &tera,
                 images: &images,
                 page_dir: &page.dir,
+                front_matter: tera::Value::from_serializable(&page.front_matter),
             };
             page.content = markdown::render(&page.body, &hooks)?;
+            if let Some(image) = &page.front_matter.image {
+                page.card =
+                    Some(images.request(&page.dir.join(image), CARD_WIDTH, Format::Jpeg)?);
+            }
             Ok(())
         })?;
 
@@ -88,6 +103,7 @@ pub fn render(site: &mut Site, config: &Config, output_dir: &Path) -> anyhow::Re
                 tera: &tera,
                 images: &images,
                 page_dir: &section.dir,
+                front_matter: tera::Value::from_serializable(&section.front_matter),
             };
             section.content = markdown::render(&section.body, &hooks)?;
             Ok(())

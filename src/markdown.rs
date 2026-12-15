@@ -1,12 +1,13 @@
 use crate::images::{Format, Images, Variant};
 use anyhow::Context;
-use pulldown_cmark::{Event, Options, Parser, Tag, html::push_html};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html::push_html};
 use std::path::Path;
 
 pub struct Hooks<'a> {
     pub tera: &'a tera::Tera,
     pub images: &'a Images<'a>,
     pub page_dir: &'a Path,
+    pub front_matter: tera::Value,
 }
 
 #[derive(serde::Serialize)]
@@ -87,7 +88,7 @@ pub fn render(markdown: &str, hooks: &Hooks) -> anyhow::Result<String> {
     options.insert(Options::ENABLE_FOOTNOTES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
 
-    let mut parser = Parser::new_ext(markdown, options);
+    let mut parser = Parser::new_ext(markdown, options).peekable();
     let mut events = Vec::new();
 
     while let Some(event) = parser.next() {
@@ -96,6 +97,12 @@ pub fn render(markdown: &str, hooks: &Hooks) -> anyhow::Result<String> {
                 dest_url, title, ..
             }) => {
                 let inner = collect_element(&mut parser);
+                let block = matches!(events.last(), Some(Event::Start(Tag::Paragraph)))
+                    && matches!(parser.peek(), Some(Event::End(TagEnd::Paragraph)));
+                if block {
+                    events.pop();
+                    parser.next();
+                }
                 let sources = hooks.image_sources(&dest_url)?;
                 let fallback = sources.last().and_then(|source| source.variants.last());
                 let mut context = tera::Context::new();
@@ -104,6 +111,8 @@ pub fn render(markdown: &str, hooks: &Hooks) -> anyhow::Result<String> {
                 context.insert("title", &*title);
                 context.insert("sources", &sources);
                 context.insert("fallback", &fallback);
+                context.insert("block", &block);
+                context.insert("front_matter", &hooks.front_matter);
                 events.push(render_hook(hooks.tera, "hooks/image.html", &context)?);
             }
             other => events.push(other),

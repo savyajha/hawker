@@ -1,4 +1,5 @@
 use crate::front_matter;
+use crate::images::Variant;
 use anyhow::Context;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -18,6 +19,7 @@ pub struct FrontMatter {
     pub draft: bool,
     #[serde(flatten)]
     pub extra: front_matter::Extra,
+    pub image: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -34,6 +36,7 @@ pub struct Page {
     #[serde(skip)]
     pub dir: PathBuf,
     pub reading_time: usize,
+    pub card: Option<Variant>,
 }
 
 impl Page {
@@ -73,6 +76,7 @@ impl Page {
             assets,
             dir: dir.to_path_buf(),
             reading_time,
+            card: None,
         })
     }
 }

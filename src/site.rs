@@ -1,41 +1,19 @@
-use crate::config::FrontMatterConfig;
-use crate::front_matter;
-use crate::page::Page;
-use crate::section::Section;
+use crate::assets::Assets;
+use crate::config::Config;
+use crate::page::{Kind, Page};
 use anyhow::Context;
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use walkdir::WalkDir;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DirectoryKind {
-    Page,
-    Section,
-    Empty,
-}
 
 #[derive(Debug)]
 pub struct Site {
     pub pages: Vec<Page>,
-    pub sections: BTreeMap<String, Section>,
+    pub assets: Assets,
 }
 
-fn has_subdirectory(dir: &Path) -> anyhow::Result<bool> {
-    Ok(std::fs::read_dir(dir)
-        .with_context(|| format!("could not read {}", dir.display()))?
-        .filter_map(Result::ok)
-        .any(|entry| entry.path().is_dir()))
-}
-
-fn classify(dir: &Path) -> anyhow::Result<DirectoryKind> {
-    if dir.join("index.md").is_file() {
-        return Ok(DirectoryKind::Page);
-    } else if dir.join("_index.md").is_file() || has_subdirectory(dir)? {
-        return Ok(DirectoryKind::Section);
-    }
-    Ok(DirectoryKind::Empty)
-}
-
+/// A directory's place in the site: its location relative to the content directory.
 fn relative_path(content_dir: &Path, dir: &Path) -> anyhow::Result<String> {
     let text = dir
         .strip_prefix(content_dir)?
@@ -44,25 +22,41 @@ fn relative_path(content_dir: &Path, dir: &Path) -> anyhow::Result<String> {
     Ok(text.to_owned())
 }
 
-fn section_of(content_dir: &Path, dir: &Path) -> anyhow::Result<Option<String>> {
-    let Some(parent) = dir.parent() else {
-        return Ok(None);
+fn ensure_list(
+    pages: &mut BTreeMap<String, Page>,
+    path: String,
+    taxonomies: &BTreeSet<String>,
+    template_names: &BTreeSet<&str>,
+) -> anyhow::Result<()> {
+    if let Entry::Vacant(slot) = pages.entry(path) {
+        let path = slot.key().clone();
+        let kind = Kind::list(&path, taxonomies);
+        slot.insert(Page::new(kind, path, None, template_names)?);
+    }
+    Ok(())
+}
+
+fn check_extra_keys(page: &Page, config: &Config) -> anyhow::Result<()> {
+    let Some(allowed) = &config.front_matter.extra_keys else {
+        return Ok(());
     };
-    let path = relative_path(content_dir, parent)?;
-    Ok(if path.is_empty() { None } else { Some(path) })
+    for key in page.meta.extra.keys() {
+        if !allowed.contains(key) && !config.taxonomies.contains(key) {
+            anyhow::bail!("unknown front matter key `{key}` in /{}/", page.path);
+        }
+    }
+    Ok(())
 }
 
 impl Site {
     pub fn load(
         content_dir: &Path,
-        include_drafts: bool,
-        settings: &FrontMatterConfig,
+        config: &Config,
+        template_names: &BTreeSet<&str>,
     ) -> anyhow::Result<Self> {
-        let allowed = settings.extra_keys.as_deref();
-        let mut pages: Vec<Page> = Vec::new();
-        let mut sections: BTreeMap<String, Section> = BTreeMap::new();
+        let mut pages: BTreeMap<String, Page> = BTreeMap::new();
+        let taxonomies = &config.taxonomies;
         let mut walker = WalkDir::new(content_dir)
-            .min_depth(1)
             .follow_links(true)
             .sort_by_file_name()
             .into_iter();
@@ -73,77 +67,45 @@ impl Site {
                 continue;
             }
             let dir = entry.path();
+            let path = relative_path(content_dir, dir)?;
 
-            match classify(dir)? {
-                DirectoryKind::Page => {
-                    let page = Page::load(dir, section_of(content_dir, dir)?)?;
-                    front_matter::check_extra_keys(
-                        &page.front_matter.extra,
-                        allowed,
-                        &dir.join("index.md"),
-                    )?;
-                    pages.push(page);
+            match Kind::classify(dir, &path, taxonomies)? {
+                Some(kind @ (Kind::Leaf | Kind::Error)) => {
+                    let source = dir.join("index.md");
+                    let page = Page::new(kind, path.clone(), Some(source), template_names)?;
+                    check_extra_keys(&page, config)?;
+                    if page.meta.draft && !config.drafts {
+                        walker.skip_current_dir();
+                        continue;
+                    }
+                    for taxonomy in taxonomies {
+                        for term in page.terms(taxonomy)? {
+                            ensure_list(&mut pages, taxonomy.clone(), taxonomies, template_names)?;
+                            ensure_list(
+                                &mut pages,
+                                format!("{taxonomy}/{term}"),
+                                taxonomies,
+                                template_names,
+                            )?;
+                        }
+                    }
+                    pages.insert(path, page);
                     walker.skip_current_dir();
                 }
-                DirectoryKind::Section => {
-                    let path = relative_path(content_dir, dir)?;
-                    let section = Section::load(dir, path.clone())?;
-                    front_matter::check_extra_keys(
-                        &section.front_matter.extra,
-                        allowed,
-                        &dir.join("_index.md"),
-                    )?;
-                    sections.insert(path, section);
+                Some(kind) => {
+                    let index = dir.join("_index.md");
+                    let source = index.is_file().then_some(index);
+                    let page = Page::new(kind, path.clone(), source, template_names)?;
+                    check_extra_keys(&page, config)?;
+                    pages.insert(path, page);
                 }
-                DirectoryKind::Empty => {
-                    eprintln!("warning: skipping {}: nothing to load", dir.display());
-                }
+                None => eprintln!("warning: skipping {}: nothing to load", dir.display()),
             }
         }
-        pages.retain(|page| include_drafts || !page.front_matter.draft);
-        Ok(Site { pages, sections })
-    }
 
-    pub fn section_pages(&self, name: &str) -> anyhow::Result<Vec<&Page>> {
-        let mut pages: Vec<&Page> = self
-            .pages
-            .iter()
-            .filter(|page| page.section.as_deref() == Some(name))
-            .collect();
-        let dated = pages
-            .iter()
-            .filter(|page| page.front_matter.date.is_some())
-            .count();
-        if dated == pages.len() {
-            pages.sort_by_key(|page| std::cmp::Reverse(page.front_matter.date));
-        } else if dated == 0 {
-            pages.sort_by(|a, b| a.front_matter.title.cmp(&b.front_matter.title));
-        } else {
-            anyhow::bail!("section {name} mixes dated and undated pages");
-        }
-        Ok(pages)
-    }
-
-    pub fn dated_pages(&self) -> Vec<&Page> {
-        let mut pages: Vec<&Page> = self
-            .pages
-            .iter()
-            .filter(|page| page.front_matter.date.is_some())
-            .collect();
-        pages.sort_by_key(|page| std::cmp::Reverse(page.front_matter.date));
-        pages
-    }
-
-    pub fn tags(&self) -> BTreeMap<&str, Vec<&Page>> {
-        let mut tags: BTreeMap<&str, Vec<&Page>> = BTreeMap::new();
-        for page in &self.pages {
-            for tag in &page.front_matter.tags {
-                tags.entry(tag.as_str()).or_default().push(page);
-            }
-        }
-        for tagged in tags.values_mut() {
-            tagged.sort_by_key(|page| std::cmp::Reverse(page.front_matter.date));
-        }
-        tags
+        Ok(Self {
+            pages: pages.into_values().collect(),
+            assets: Assets,
+        })
     }
 }

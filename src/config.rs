@@ -1,4 +1,5 @@
 use anyhow::Context;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 #[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
@@ -40,12 +41,19 @@ pub struct Config {
     pub extra: toml::Table,
     #[serde(default)]
     pub front_matter: FrontMatterConfig,
+    #[serde(default)]
+    pub taxonomies: BTreeSet<String>,
+    #[serde(skip)]
+    pub drafts: bool,
 }
 
-pub fn load_config(path: &Path) -> anyhow::Result<Config> {
-    let config_contents = std::fs::read_to_string(path)
-        .with_context(|| format!("unable to read {}", path.display()))?;
-    let config = toml::from_str(&config_contents)
-        .with_context(|| format!("failed to parse {}", path.display()))?;
-    Ok(config)
+impl Config {
+    pub fn load(path: &Path, drafts: bool) -> anyhow::Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("unable to read {}", path.display()))?;
+        let mut config: Self =
+            toml::from_str(&text).with_context(|| format!("failed to parse {}", path.display()))?;
+        config.drafts = drafts;
+        Ok(config)
+    }
 }

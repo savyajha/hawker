@@ -153,6 +153,13 @@ impl FrontMatter {
 }
 
 impl Page {
+    pub fn parent(&self) -> Option<&str> {
+        if self.path.is_empty() {
+            return None;
+        }
+        Some(self.path.rsplit_once('/').map_or("", |(parent, _)| parent))
+    }
+
     pub fn terms(&self, taxonomy: &str) -> anyhow::Result<Vec<String>> {
         let Some(value) = self.meta.extra.get(taxonomy) else {
             return Ok(Vec::new());

@@ -49,6 +49,32 @@ fn check_extra_keys(page: &Page, config: &Config) -> anyhow::Result<()> {
 }
 
 impl Site {
+    pub fn members(&self, list: &Page) -> anyhow::Result<Vec<&Page>> {
+        let mut members = Vec::new();
+        for page in &self.pages {
+            let belongs = match list.kind {
+                Kind::Home | Kind::Section | Kind::Taxonomy => {
+                    page.kind != Kind::Error && page.parent() == Some(list.path.as_str())
+                }
+                Kind::Term => {
+                    let (taxonomy, term) = list.path.rsplit_once('/').unwrap_or_default();
+                    page.terms(taxonomy)?.iter().any(|entry| entry == term)
+                }
+                Kind::Leaf | Kind::Error => false,
+            };
+            if belongs {
+                members.push(page);
+            }
+        }
+
+        if members.iter().all(|page| page.meta.date.is_some()) {
+            members.sort_by_key(|page| std::cmp::Reverse(page.meta.date));
+        } else {
+            members.sort_by_key(|&page| page.meta.title.as_str());
+        }
+        Ok(members)
+    }
+
     pub fn load(
         content_dir: &Path,
         config: &Config,

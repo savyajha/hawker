@@ -23,6 +23,11 @@ moxcms = "0.8.2"
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+
 [profile.dev.package."*"]
 opt-level = 3
 debug-assertions = false

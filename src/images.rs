@@ -1,128 +1,166 @@
-use crate::config::ImageConfig;
-use crate::{assets, files};
-use anyhow::Context;
-use image::DynamicImage;
-use image::codecs::{avif::AvifEncoder, jpeg::JpegEncoder};
+use crate::assets::{Encoding, Recipe};
+use crate::files;
+use anyhow::{Context, bail};
+use image::codecs::avif::AvifEncoder;
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::imageops::FilterType;
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageReader};
+use moxcms::{ColorProfile, Layout, TransformOptions};
+use rayon::prelude::*;
 use std::io::Cursor;
 use std::path::Path;
 
-const CACHE_VERSION: u32 = 1;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Format {
-    Jpeg,
-    Avif,
+pub fn size(bytes: &[u8]) -> anyhow::Result<(u32, u32)> {
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    Ok(match decoder.orientation()? {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (height, width),
+        _ => (width, height),
+    })
 }
 
-impl Format {
-    pub fn extension(self) -> &'static str {
-        match self {
-            Format::Jpeg => "jpg",
-            Format::Avif => "avif",
-        }
+fn to_srgb(image: &mut DynamicImage, profile: &[u8]) -> anyhow::Result<()> {
+    let (layout, pixels): (Layout, &mut [u8]) = match image {
+        DynamicImage::ImageRgb8(buffer) => (Layout::Rgb, buffer),
+        DynamicImage::ImageRgba8(buffer) => (Layout::Rgba, buffer),
+        _ => bail!("only 8-bit colour images can be converted"),
+    };
+    let transform = ColorProfile::new_from_slice(profile)?.create_transform_8bit(
+        layout,
+        &ColorProfile::new_srgb(),
+        layout,
+        TransformOptions::default(),
+    )?;
+    let original = pixels.to_vec();
+    transform.transform(&original, pixels)?;
+    Ok(())
+}
+
+fn open(source: &Path) -> anyhow::Result<DynamicImage> {
+    let mut decoder = ImageReader::open(source)?
+        .with_guessed_format()?
+        .into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let profile = decoder.icc_profile()?;
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+
+    let coloured = image.color().has_color();
+    let mut image = if image.color().has_alpha() {
+        DynamicImage::ImageRgba8(image.into_rgba8())
+    } else {
+        DynamicImage::ImageRgb8(image.into_rgb8())
+    };
+    if let Some(profile) = profile.filter(|_| coloured) {
+        to_srgb(&mut image, &profile).context("converting its colours to sRGB")?;
     }
-
-    pub fn mimetype(self) -> &'static str {
-        match self {
-            Format::Jpeg => "image/jpeg",
-            Format::Avif => "image/avif",
-        }
-    }
+    Ok(image)
 }
 
-#[derive(Debug, serde::Serialize)]
-pub struct Variant {
-    pub url: String,
-    pub width: u32,
-    pub height: u32,
-    pub format: Format,
-    pub mimetype: &'static str,
-}
-
-pub struct Images<'a> {
-    pub config: &'a ImageConfig,
-    pub output_dir: &'a Path,
-    pub cache_dir: &'a Path,
-}
-
-fn scaled_height(source_width: u32, source_height: u32, width: u32) -> u32 {
-    let height = (u64::from(source_height) * u64::from(width) + u64::from(source_width) / 2)
-        / u64::from(source_width);
-    u32::try_from(height).unwrap_or(u32::MAX).max(1)
-}
-
-fn encode_jpeg(image: DynamicImage, quality: u8) -> anyhow::Result<Vec<u8>> {
+fn encode(image: &DynamicImage, encoding: Encoding) -> anyhow::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    let encoder = JpegEncoder::new_with_quality(&mut bytes, quality);
-    image.into_rgb8().write_with_encoder(encoder)?;
-    Ok(bytes)
-}
-
-fn encode_avif(image: DynamicImage, quality: u8, speed: u8) -> anyhow::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    let encoder = AvifEncoder::new_with_speed_quality(&mut bytes, speed, quality);
-    image.into_rgb8().write_with_encoder(encoder)?;
-    Ok(bytes)
-}
-
-impl Images<'_> {
-    pub fn request(&self, source: &Path, width: u32, format: Format) -> anyhow::Result<Variant> {
-        let bytes =
-            std::fs::read(source).with_context(|| format!("reading {}", source.display()))?;
-        let (source_width, source_height) = image::ImageReader::new(Cursor::new(&bytes))
-            .with_guessed_format()?
-            .into_dimensions()
-            .with_context(|| format!("reading the size of {}", source.display()))?;
-        let width = width.min(source_width);
-        let height = scaled_height(source_width, source_height, width);
-        let quality = match format {
-            Format::Jpeg => self.config.jpeg_quality,
-            Format::Avif => self.config.avif_quality,
-        };
-
-        let settings = match format {
-            Format::Jpeg => format!("q{}", self.config.jpeg_quality),
-            Format::Avif => format!("q{}s{}", self.config.avif_quality, self.config.avif_speed),
-        };
-
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&bytes);
-        let key = format!(
-            "v{CACHE_VERSION}:{}:{width}:{quality}:{settings}",
-            format.extension()
-        );
-        let hash = assets::short_hash(&[&bytes, key.as_bytes()]);
-        let name = format!(
-            "{}-{width}.{hash}.{}",
-            assets::stem(source)?,
-            format.extension()
-        );
-
-        let output = self.output_dir.join("images").join(&name);
-        let cached = self.cache_dir.join(&name);
-        if !output.is_file() {
-            if !cached.is_file() {
-                let image = image::load_from_memory(&bytes)
-                    .with_context(|| format!("decoding {}", source.display()))?;
-                let resized = image.resize_exact(width, height, FilterType::Lanczos3);
-                let encoded = match format {
-                    Format::Jpeg => encode_jpeg(resized, quality),
-                    Format::Avif => encode_avif(resized, quality, self.config.avif_speed),
-                }
-                .with_context(|| format!("encoding {}", source.display()))?;
-                files::write_atomically(&cached, &encoded)?;
+    match encoding {
+        Encoding::Jpeg { quality } => {
+            if image.color().has_alpha() {
+                bail!("a JPEG cannot hold transparency; ask for PNG or AVIF");
             }
-            files::copy(&cached, &output)?;
+            image.write_with_encoder(JpegEncoder::new_with_quality(&mut bytes, quality))?;
         }
+        Encoding::Png => {
+            let encoder = PngEncoder::new_with_quality(
+                &mut bytes,
+                CompressionType::Best,
+                PngFilter::Adaptive,
+            );
+            image.write_with_encoder(encoder)?;
+        }
+        Encoding::Avif { quality, speed } => {
+            let encoder = AvifEncoder::new_with_speed_quality(&mut bytes, speed, quality);
+            image.write_with_encoder(encoder)?;
+        }
+    }
+    Ok(bytes)
+}
 
-        Ok(Variant {
-            url: format!("/images/{name}"),
-            width,
-            height,
-            format,
-            mimetype: format.mimetype(),
+pub fn build(
+    source: &Path,
+    recipes: &[&Recipe],
+    output_dir: &Path,
+    cache_dir: &Path,
+) -> anyhow::Result<()> {
+    let output = |name: &str| output_dir.join("images").join(name);
+    let cached = |name: &str| cache_dir.join("images").join(name);
+
+    let mut to_encode = Vec::new();
+    for recipe in recipes {
+        match recipe {
+            Recipe::Copy { name, .. } => files::copy(source, &output(name))?,
+            Recipe::Resize { name, .. } if cached(name).is_file() => {
+                files::copy(&cached(name), &output(name))?;
+            }
+            Recipe::Resize {
+                name,
+                width,
+                height,
+                encoding,
+                ..
+            } => to_encode.push((name, *width, *height, *encoding)),
+        }
+    }
+    if to_encode.is_empty() {
+        return Ok(());
+    }
+
+    let image = open(source).with_context(|| format!("decoding {}", source.display()))?;
+    to_encode
+        .par_iter()
+        .try_for_each(|&(name, width, height, encoding)| {
+            let resized = image.resize_exact(width, height, FilterType::Lanczos3);
+            let bytes = encode(&resized, encoding)
+                .with_context(|| format!("encoding {name} from {}", source.display()))?;
+            files::write_atomically(&cached(name), &bytes)?;
+            files::copy(&cached(name), &output(name))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/post")
+            .join(name)
+    }
+
+    #[test]
+    fn a_photo_stored_sideways_is_opened_upright() {
+        let path = fixture("sideways.jpg");
+        assert_eq!(image::image_dimensions(&path).unwrap(), (40, 20));
+        assert_eq!(size(&std::fs::read(&path).unwrap()).unwrap(), (20, 40));
+
+        let image = open(&path).unwrap();
+        assert_eq!((image.width(), image.height()), (20, 40));
+    }
+
+    #[test]
+    fn colours_in_another_space_are_converted_to_srgb() {
+        let path = fixture("vivid.png");
+        let stored = image::open(&path).unwrap().into_rgb8();
+        assert_eq!(stored.get_pixel(0, 0).0, [200, 100, 50]);
+
+        let shown = open(&path).unwrap().into_rgb8();
+        let [red, green, blue] = shown.get_pixel(0, 0).0;
+        assert!(
+            red > 200 && green < 100 && blue < 50,
+            "{red} {green} {blue}"
+        );
     }
 }

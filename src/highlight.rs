@@ -5,6 +5,12 @@ use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd, html::push_html};
 
 const CLASS_PREFIX: &str = "hl-";
 
+#[derive(Debug, Default)]
+pub struct Css {
+    pub light: String,
+    pub dark: String,
+}
+
 pub struct Highlighter {
     registry: Registry,
     light: String,
@@ -33,6 +39,14 @@ impl Highlighter {
             light: light.clone(),
             dark: dark.clone(),
         }))
+    }
+
+    pub fn css(&self) -> anyhow::Result<Css> {
+        let (light, dark) = self
+            .registry
+            .generate_dual_css(&self.light, &self.dark, CLASS_PREFIX)
+            .context("generating the highlighting stylesheets")?;
+        Ok(Css { light, dark })
     }
 
     pub fn render(&self, code: &str, info: &str) -> anyhow::Result<String> {

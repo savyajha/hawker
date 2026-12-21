@@ -31,6 +31,8 @@ pub struct Page {
     pub source: Option<PathBuf>,
     #[serde(skip)]
     pub body: String,
+    #[serde(skip)]
+    pub body_line: usize,
     pub kind: Kind,
     pub path: String,
     pub slug: String,
@@ -86,7 +88,7 @@ fn split_yaml_front_matter(text: &str) -> Option<(&str, &str)> {
     text.strip_prefix("---\n")?.split_once("\n---\n")
 }
 
-fn read_front_matter(file: &Path) -> anyhow::Result<(FrontMatter, String)> {
+fn read_front_matter(file: &Path) -> anyhow::Result<(FrontMatter, String, usize)> {
     let text =
         std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
     let Some((yaml, body)) = split_yaml_front_matter(&text) else {
@@ -94,7 +96,8 @@ fn read_front_matter(file: &Path) -> anyhow::Result<(FrontMatter, String)> {
     };
     let front_matter = serde_saphyr::from_str(yaml)
         .with_context(|| format!("parsing front matter in {}", file.display()))?;
-    Ok((front_matter, body.to_owned()))
+    let body_line = text[..text.len() - body.len()].lines().count() + 1;
+    Ok((front_matter, body.to_owned(), body_line))
 }
 
 impl Kind {
@@ -189,9 +192,9 @@ impl Page {
         template_names: &BTreeSet<&str>,
     ) -> anyhow::Result<Self> {
         let name = path.rsplit('/').next().unwrap_or_default();
-        let (front_matter, body) = match &source {
+        let (front_matter, body, body_line) = match &source {
             Some(file) => read_front_matter(file)?,
-            None => (FrontMatter::titled(name.to_owned()), String::new()),
+            None => (FrontMatter::titled(name.to_owned()), String::new(), 1),
         };
         if let Some(key) = RESERVED
             .iter()
@@ -213,6 +216,7 @@ impl Page {
         Ok(Self {
             source,
             body,
+            body_line,
             kind,
             path,
             slug,

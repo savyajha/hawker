@@ -1,0 +1,9 @@
+@custom-media --wide (min-width: 60rem);
+
+.part {
+  color: red;
+
+  @media (--wide) {
+    color: blue;
+  }
+}

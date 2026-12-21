@@ -780,6 +780,7 @@ dependencies = [
  "image",
  "jiff",
  "lightningcss",
+ "moxcms",
  "pulldown-cmark",
  "rayon",
  "serde",

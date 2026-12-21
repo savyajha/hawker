@@ -10,6 +10,7 @@ use tera::{Kwargs, State, TeraResult, Value};
 pub fn load(
     dir: &Path,
     content_dir: &Path,
+    assets_dir: &Path,
     images: &ImageConfig,
     highlighter: Option<Highlighter>,
     assets: Arc<Assets>,
@@ -17,6 +18,10 @@ pub fn load(
     let mut tera = tera::Tera::new();
     tera.register_filter("date", filters::date);
     tera.register_filter("json_encode", filters::json_encode);
+    let highlight_css = match &highlighter {
+        Some(highlighter) => highlighter.css()?,
+        None => highlight::Css::default(),
+    };
     tera.register_filter(
         "highlight",
         move |code: &str, kwargs: Kwargs, _: &State| -> TeraResult<Value> {
@@ -28,6 +33,18 @@ pub fn load(
                 None => highlight::plain(code, info),
             };
             Ok(Value::safe_string(&html))
+        },
+    );
+
+    let assets_dir = assets_dir.to_owned();
+    let stylesheets = Arc::clone(&assets);
+    tera.register_function(
+        "stylesheet",
+        move |kwargs: Kwargs, _: &State| -> TeraResult<String> {
+            let path = kwargs.must_get::<&str>("path")?;
+            stylesheets
+                .stylesheet(&assets_dir.join(path), &highlight_css)
+                .map_err(|error| tera::Error::message(format!("{error:#}")))
         },
     );
 

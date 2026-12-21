@@ -1,12 +1,16 @@
 use crate::config::ImageConfig;
+use crate::files;
 use crate::hash;
+use crate::highlight;
+use crate::images;
+use crate::styles;
 use anyhow::{Context, bail};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Format {
@@ -95,6 +99,20 @@ pub enum Recipe {
     },
 }
 
+impl Recipe {
+    pub fn source(&self) -> &Path {
+        match self {
+            Self::Copy { source, .. } | Self::Resize { source, .. } => source,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Copy { name, .. } | Self::Resize { name, .. } => name,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, serde::Serialize)]
 pub struct Variant {
     pub url: String,
@@ -123,6 +141,31 @@ enum Source {
 struct Table {
     sources: BTreeMap<PathBuf, Source>,
     recipes: BTreeSet<Recipe>,
+    stylesheets: BTreeMap<PathBuf, Stylesheet>,
+}
+
+#[derive(Debug)]
+struct Stylesheet {
+    name: String,
+    css: String,
+}
+
+fn remove_unwanted(dir: &Path, wanted: &BTreeSet<&str>) -> anyhow::Result<()> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries {
+        let entry = entry?;
+        let wanted = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| wanted.contains(name));
+        if !wanted {
+            std::fs::remove_file(entry.path())
+                .with_context(|| format!("removing {}", entry.path().display()))?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default)]
@@ -190,10 +233,8 @@ fn read_source(path: &Path) -> anyhow::Result<Source> {
             mimetype,
         });
     };
-    let (width, height) = image::ImageReader::new(Cursor::new(&bytes))
-        .with_guessed_format()?
-        .into_dimensions()
-        .with_context(|| format!("reading the size of {}", path.display()))?;
+    let (width, height) =
+        images::size(&bytes).with_context(|| format!("reading the size of {}", path.display()))?;
     Ok(Source::Raster {
         hash,
         format,
@@ -274,7 +315,47 @@ impl Assets {
         Ok(variant)
     }
 
-    pub fn recipes(&self) -> Vec<Recipe> {
+    pub fn stylesheet(&self, entry: &Path, highlight: &highlight::Css) -> anyhow::Result<String> {
+        let mut table = self.table.lock().expect("the asset table lock is poisoned");
+        if !table.stylesheets.contains_key(entry) {
+            let css = styles::bundle(entry, highlight)?;
+            let name = hash::hashed_name(entry, &[css.as_bytes()], "css")?;
+            table
+                .stylesheets
+                .insert(entry.to_owned(), Stylesheet { name, css });
+        }
+        Ok(format!("/css/{}", table.stylesheets[entry].name))
+    }
+
+    pub fn build(&self, output_dir: &Path, cache_dir: &Path, prune: bool) -> anyhow::Result<()> {
+        self.write_stylesheets(output_dir)?;
+        let recipes = self.recipes();
+        let mut names = BTreeSet::new();
+        let mut by_source: BTreeMap<&Path, Vec<&Recipe>> = BTreeMap::new();
+        for recipe in &recipes {
+            if names.insert(recipe.name()) {
+                by_source.entry(recipe.source()).or_default().push(recipe);
+            }
+        }
+        by_source.par_iter().try_for_each(|(source, recipes)| {
+            images::build(source, recipes, output_dir, cache_dir)
+        })?;
+        if prune {
+            remove_unwanted(&cache_dir.join("images"), &names)?;
+        }
+        Ok(())
+    }
+
+    fn write_stylesheets(&self, output_dir: &Path) -> anyhow::Result<()> {
+        let table = self.table.lock().expect("the asset table lock is poisoned");
+        for stylesheet in table.stylesheets.values() {
+            let path = output_dir.join("css").join(&stylesheet.name);
+            files::write(&path, stylesheet.css.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn recipes(&self) -> Vec<Recipe> {
         let table = self.table.lock().expect("the asset table lock is poisoned");
         table.recipes.iter().cloned().collect()
     }
@@ -401,5 +482,70 @@ mod tests {
                 .unwrap_err();
             assert!(format!("{error:#}").contains(name));
         }
+    }
+
+    #[test]
+    fn a_stylesheet_is_bundled_once_and_written_under_its_hash() {
+        let scratch = std::env::temp_dir().join(format!("hawker-css-{}", std::process::id()));
+        let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/css/main.css");
+        let assets = Assets::default();
+        let url = assets
+            .stylesheet(&entry, &highlight::Css::default())
+            .unwrap();
+        assert!(url.starts_with("/css/main.") && url.len() == "/css/main.".len() + 12 + 4);
+        assert_eq!(
+            assets
+                .stylesheet(&entry, &highlight::Css::default())
+                .unwrap(),
+            url
+        );
+
+        assets
+            .build(&scratch, &scratch.join("cache"), false)
+            .unwrap();
+        let written = std::fs::read_to_string(scratch.join(url.trim_start_matches('/'))).unwrap();
+        assert!(written.contains(".part"));
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
+    fn a_rotated_photo_is_measured_as_it_is_shown() {
+        let assets = Assets::default();
+        let variant = image(&assets, "sideways.jpg", None, None);
+        assert_eq!((variant.width, variant.height), (Some(20), Some(40)));
+    }
+
+    #[test]
+    fn building_writes_each_file_and_reuses_the_cache() {
+        let scratch = std::env::temp_dir().join(format!("hawker-test-{}", std::process::id()));
+        let (output, cache) = (scratch.join("public"), scratch.join("cache"));
+        let assets = Assets::default();
+        let small = image(&assets, "wide.png", Some(100), None);
+        let modern = image(&assets, "wide.png", Some(100), Some(Format::Avif));
+        let vector = image(&assets, "mark.svg", None, None);
+        let written = |variant: &Variant| output.join(variant.url.trim_start_matches('/'));
+
+        assets.build(&output, &cache, false).unwrap();
+        assert_eq!(image::image_dimensions(written(&small)).unwrap(), (100, 50));
+        assert!(written(&modern).is_file());
+        assert_eq!(
+            std::fs::read(written(&vector)).unwrap(),
+            std::fs::read(fixture("mark.svg")).unwrap()
+        );
+
+        std::fs::remove_dir_all(&output).unwrap();
+        let cached = cache.join(small.url.trim_start_matches('/'));
+        std::fs::write(&cached, b"from the cache").unwrap();
+        assets.build(&output, &cache, false).unwrap();
+        assert_eq!(std::fs::read(written(&small)).unwrap(), b"from the cache");
+
+        let stale = cache.join("images/old-100.000000000000.jpg");
+        std::fs::write(&stale, b"left over").unwrap();
+        assets.build(&output, &cache, false).unwrap();
+        assert!(stale.is_file());
+        assets.build(&output, &cache, true).unwrap();
+        assert!(!stale.is_file() && cached.is_file());
+
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 }

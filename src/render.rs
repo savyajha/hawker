@@ -2,6 +2,7 @@ use crate::config::Config;
 use crate::files;
 use crate::site::Site;
 use anyhow::Context;
+use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 
 const SITE_TEMPLATES: [&str; 2] = ["sitemap.xml", "atom.xml"];
@@ -42,17 +43,19 @@ pub fn render(
     }
     copy_static(Path::new("static"), output_dir)?;
 
-    for page in &site.pages {
-        let mut context = tera::Context::new();
-        context.insert("config", config);
-        context.insert("page", page);
-        context.insert("pages", &site.members(page)?);
+    site.pages
+        .par_iter()
+        .try_for_each(|page| -> anyhow::Result<()> {
+            let mut context = tera::Context::new();
+            context.insert("config", config);
+            context.insert("page", page);
+            context.insert("pages", &site.members(page)?);
 
-        let html = tera
-            .render(&page.template, &context)
-            .with_context(|| format!("rendering {} with {}", page.url, page.template))?;
-        files::write(&output_path(output_dir, &page.url), html.as_bytes())?;
-    }
+            let html = tera
+                .render(&page.template, &context)
+                .with_context(|| format!("rendering {} with {}", page.url, page.template))?;
+            files::write(&output_path(output_dir, &page.url), html.as_bytes())
+        })?;
 
     let mut context = tera::Context::new();
     context.insert("config", config);

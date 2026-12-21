@@ -1,6 +1,6 @@
 use anyhow::Context;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -8,7 +8,7 @@ pub struct FrontMatterConfig {
     pub extra_keys: Option<Vec<String>>,
 }
 
-#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ImageConfig {
     pub widths: Vec<u32>,
@@ -28,6 +28,14 @@ impl Default for ImageConfig {
     }
 }
 
+#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HighlightConfig {
+    pub light_theme: Option<String>,
+    pub dark_theme: Option<String>,
+    pub themes: Vec<PathBuf>,
+}
+
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -37,6 +45,8 @@ pub struct Config {
     pub author: String,
     #[serde(default)]
     pub images: ImageConfig,
+    #[serde(default)]
+    pub highlighting: HighlightConfig,
     #[serde(default)]
     pub extra: toml::Table,
     #[serde(default)]

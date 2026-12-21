@@ -2,15 +2,17 @@ use crate::assets::Assets;
 use crate::config::Config;
 use crate::page::{Kind, Page};
 use anyhow::Context;
+use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 use walkdir::WalkDir;
 
 #[derive(Debug)]
 pub struct Site {
     pub pages: Vec<Page>,
-    pub assets: Assets,
+    pub assets: Arc<Assets>,
 }
 
 /// A directory's place in the site: its location relative to the content directory.
@@ -48,6 +50,14 @@ fn check_extra_keys(page: &Page, config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn default_order(a: &Page, b: &Page) -> Ordering {
+    b.meta
+        .date
+        .cmp(&a.meta.date)
+        .then_with(|| a.meta.title.cmp(&b.meta.title))
+        .then_with(|| a.path.cmp(&b.path))
+}
+
 impl Site {
     pub fn members(&self, list: &Page) -> anyhow::Result<Vec<&Page>> {
         let mut members = Vec::new();
@@ -67,11 +77,6 @@ impl Site {
             }
         }
 
-        if members.iter().all(|page| page.meta.date.is_some()) {
-            members.sort_by_key(|page| std::cmp::Reverse(page.meta.date));
-        } else {
-            members.sort_by_key(|&page| page.meta.title.as_str());
-        }
         Ok(members)
     }
 
@@ -79,6 +84,7 @@ impl Site {
         content_dir: &Path,
         config: &Config,
         template_names: &BTreeSet<&str>,
+        assets: Arc<Assets>,
     ) -> anyhow::Result<Self> {
         let mut pages: BTreeMap<String, Page> = BTreeMap::new();
         let taxonomies = &config.taxonomies;
@@ -129,9 +135,9 @@ impl Site {
             }
         }
 
-        Ok(Self {
-            pages: pages.into_values().collect(),
-            assets: Assets,
-        })
+        let mut pages: Vec<Page> = pages.into_values().collect();
+        pages.sort_by(default_order);
+
+        Ok(Self { pages, assets })
     }
 }

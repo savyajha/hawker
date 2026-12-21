@@ -4,6 +4,8 @@ use crate::site::Site;
 use anyhow::Context;
 use std::path::{Path, PathBuf};
 
+const SITE_TEMPLATES: [&str; 2] = ["sitemap.xml", "atom.xml"];
+
 fn output_path(output_dir: &Path, url: &str) -> PathBuf {
     let relative = url.trim_start_matches('/');
     if url.ends_with('/') {
@@ -11,6 +13,21 @@ fn output_path(output_dir: &Path, url: &str) -> PathBuf {
     } else {
         output_dir.join(relative)
     }
+}
+
+fn copy_static(static_dir: &Path, output_dir: &Path) -> anyhow::Result<()> {
+    if !static_dir.is_dir() {
+        return Ok(());
+    }
+    for entry in walkdir::WalkDir::new(static_dir).follow_links(true) {
+        let entry = entry.with_context(|| format!("walking {}", static_dir.display()))?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let target = output_dir.join(entry.path().strip_prefix(static_dir)?);
+        files::copy(entry.path(), &target)?;
+    }
+    Ok(())
 }
 
 pub fn render(
@@ -23,6 +40,8 @@ pub fn render(
         std::fs::remove_dir_all(output_dir)
             .with_context(|| format!("clearing {}", output_dir.display()))?;
     }
+    copy_static(Path::new("static"), output_dir)?;
+
     for page in &site.pages {
         let mut context = tera::Context::new();
         context.insert("config", config);
@@ -33,6 +52,18 @@ pub fn render(
             .render(&page.template, &context)
             .with_context(|| format!("rendering {} with {}", page.url, page.template))?;
         files::write(&output_path(output_dir, &page.url), html.as_bytes())?;
+    }
+
+    let mut context = tera::Context::new();
+    context.insert("config", config);
+    context.insert("pages", &site.pages);
+    for name in SITE_TEMPLATES {
+        if tera.get_template_names().any(|template| template == name) {
+            let text = tera
+                .render(name, &context)
+                .with_context(|| format!("rendering {name}"))?;
+            files::write(&output_dir.join(name), text.as_bytes())?;
+        }
     }
     Ok(())
 }

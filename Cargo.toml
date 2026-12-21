@@ -17,6 +17,7 @@ tera = { version = "2.4.0", features = ["glob_fs"] }
 toml = "1.2.3"
 walkdir = "2"
 lightningcss = { version = "=1.0.0-alpha.72", default-features = false, features = ["bundler"] }
+giallo = { version = "0.6.0", features = ["dump"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

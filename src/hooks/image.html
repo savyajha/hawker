@@ -1,16 +1,21 @@
-{#- An image alone in its paragraph arrives with `block` set and no <p> around it, so one is written here. -#}
-{% if block %}<p>{% endif -%}
-{% if sources -%}
+{%- if url is containing(pat="://") or url is starting_with(pat="data:") -%}
+<img src="{{ url }}" alt="{{ plain_text }}"{% if title %} title="{{ title }}"{% endif %}>
+{%- else -%}
+{%- set widths = config.images.widths -%}
+{%- set largest = image(path=url, width=widths | last) -%}
+{%- if block %}<p>{% endif -%}
+{%- if largest.resized -%}
 <picture>
-  {%- for source in sources %}
-  <source type="{{ source.mimetype }}" sizes="100vw"
-          srcset="{% for variant in source.variants %}{{ variant.url }} {{ variant.width }}w{% if not loop.last %}, {% endif %}{% endfor %}">
-  {%- endfor %}
-  <img src="{{ fallback.url }}" width="{{ fallback.width }}" height="{{ fallback.height }}"
-       alt="{{ alt }}"{% if title %} title="{{ title }}"{% endif %}>
+  <source type="image/avif" sizes="100vw" srcset="
+    {%- for width in widths %}{% if width < largest.width %}{% set variant = image(path=url, width=width, format="avif") %}{{ variant.url }} {{ variant.width }}w, {% endif %}{% endfor -%}
+    {%- set variant = image(path=url, width=largest.width, format="avif") %}{{ variant.url }} {{ variant.width }}w">
+  <img src="{{ largest.url }}" sizes="100vw" srcset="
+    {%- for width in widths %}{% if width < largest.width %}{% set variant = image(path=url, width=width) %}{{ variant.url }} {{ variant.width }}w, {% endif %}{% endfor -%}
+    {{ largest.url }} {{ largest.width }}w" width="{{ largest.width }}" height="{{ largest.height }}" alt="{{ plain_text }}"{% if title %} title="{{ title }}"{% endif %}>
 </picture>
 {%- else -%}
-<img src="{{ src }}" alt="{{ alt }}"{% if title %} title="{{ title }}"{% endif %}>
+<img src="{{ largest.url }}" alt="{{ plain_text }}"{% if title %} title="{{ title }}"{% endif %}>
 {%- endif -%}
-{% if block %}</p>
+{%- if block %}</p>
 {% endif -%}
+{%- endif -%}

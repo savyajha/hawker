@@ -32,6 +32,74 @@ pub struct Document<'a> {
     pub body_line: usize,
 }
 
+#[derive(Default)]
+struct State<'a> {
+    ids: BTreeSet<String>,
+    referenced: Vec<(String, usize)>,
+    definitions: BTreeMap<String, Vec<Event<'a>>>,
+}
+
+impl State<'_> {
+    fn reference(&mut self, label: &str) -> (usize, usize) {
+        let position = self.referenced.iter().position(|(known, _)| known == label);
+        let index = position.unwrap_or_else(|| {
+            self.referenced.push((label.to_owned(), 0));
+            self.referenced.len() - 1
+        });
+        self.referenced[index].1 += 1;
+        (index + 1, self.referenced[index].1)
+    }
+}
+
+fn render_hook(
+    kind: &str,
+    mut context: tera::Context,
+    document: &Document,
+) -> anyhow::Result<String> {
+    context.insert("page", document.page);
+    context.insert("config", &document.hooks.config);
+    let template = format!("hooks/{kind}.html");
+    document
+        .hooks
+        .tera
+        .render(&template, &context)
+        .with_context(|| format!("rendering {template}"))
+}
+
+fn footnotes<'a>(state: &mut State<'a>, document: &Document) -> anyhow::Result<Option<Event<'a>>> {
+    let mut notes = Vec::new();
+    for (index, (label, mentions)) in state.referenced.iter().enumerate() {
+        let Some(mut definition) = state.definitions.remove(label) else {
+            continue;
+        };
+        let mut returns = String::new();
+        for nth in 1..=*mentions {
+            let mut context = tera::Context::new();
+            context.insert("label", label);
+            context.insert("nth", &nth);
+            returns.push(' ');
+            returns.push_str(render_hook("footnote_return", context, document)?.trim());
+        }
+        let end = match definition.last() {
+            Some(Event::End(TagEnd::Paragraph)) => definition.pop(),
+            _ => None,
+        };
+        definition.push(Event::InlineHtml(returns.into()));
+        definition.extend(end);
+
+        let mut text = String::new();
+        push_html(&mut text, definition.into_iter());
+        notes.push(serde_json::json!({ "label": label, "number": index + 1, "text": text }));
+    }
+    if notes.is_empty() {
+        return Ok(None);
+    }
+    let mut context = tera::Context::new();
+    context.insert("notes", &notes);
+    let html = render_hook("footnotes", context, document)?;
+    Ok(Some(Event::Html(html.into())))
+}
+
 struct Rewritten<'a> {
     events: Vec<Event<'a>>,
     plain_text: String,
@@ -200,7 +268,7 @@ fn rewrite<'a>(
     parser: &mut Peekable<impl Iterator<Item = Event<'a>>>,
     markdown: &str,
     document: &Document,
-    ids: &mut BTreeSet<String>,
+    state: &mut State<'a>,
 ) -> anyhow::Result<Rewritten<'a>> {
     let hooks = document.hooks;
     let mut events = Vec::new();
@@ -216,6 +284,19 @@ fn rewrite<'a>(
             {
                 held_paragraph = true;
             }
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                let inner = rewrite(parser, markdown, document, state)?;
+                state.definitions.insert(label.to_string(), inner.events);
+            }
+            Event::FootnoteReference(label) => {
+                let (number, nth) = state.reference(&label);
+                let mut context = tera::Context::new();
+                context.insert("label", label.as_ref());
+                context.insert("number", &number);
+                context.insert("nth", &nth);
+                let html = render_hook("footnote_reference", context, document)?;
+                events.push(Event::InlineHtml(html.trim().to_owned().into()));
+            }
             Event::Start(tag) => {
                 let tag = with_page_url(tag, markdown, document)?;
 
@@ -227,9 +308,9 @@ fn rewrite<'a>(
                     continue;
                 }
 
-                let inner = rewrite(parser, markdown, document, ids)?;
+                let inner = rewrite(parser, markdown, document, state)?;
 
-                let tag = with_id(tag, &inner.plain_text, ids);
+                let tag = with_id(tag, &inner.plain_text, &mut state.ids);
                 plain_text.push_str(&inner.plain_text);
                 let Some((kind, mut context)) = describe(&tag).filter(|_| hooked) else {
                     let end = tag.to_end();
@@ -256,14 +337,7 @@ fn rewrite<'a>(
                 push_html(&mut text, inner.events.into_iter());
                 context.insert("text", &text);
                 context.insert("plain_text", &inner.plain_text);
-                context.insert("page", document.page);
-                context.insert("config", &hooks.config);
-
-                let template = format!("hooks/{kind}.html");
-                let html = hooks
-                    .tera
-                    .render(&template, &context)
-                    .with_context(|| format!("rendering {template}"))?;
+                let html = render_hook(kind, context, document)?;
                 events.push(Event::Html(html.into()));
             }
             Event::End(end) => {
@@ -295,10 +369,11 @@ pub fn render(markdown: &str, document: &Document) -> anyhow::Result<String> {
     options.insert(Options::ENABLE_HEADING_ATTRIBUTES);
 
     let mut parser = Parser::new_ext(markdown, options).peekable();
-    let mut ids = BTreeSet::new();
-    let rewritten = rewrite(&mut parser, markdown, document, &mut ids)?;
+    let mut state = State::default();
+    let mut events = rewrite(&mut parser, markdown, document, &mut state)?.events;
+    events.extend(footnotes(&mut state, document)?);
     let mut html = String::new();
-    push_html(&mut html, rewritten.events.into_iter());
+    push_html(&mut html, events.into_iter());
     Ok(html)
 }
 
@@ -308,8 +383,12 @@ mod tests {
 
     fn try_render(templates: &[(&str, &str)], markdown: &str) -> anyhow::Result<String> {
         let mut tera = tera::Tera::new();
+        tera.add_raw_templates(crate::templates::FOOTNOTE_HOOKS)
+            .unwrap();
         tera.add_raw_templates(templates.iter().copied()).unwrap();
-        let page = tera::Value::from_serializable(&serde_json::json!({ "title": "A page" }));
+        let page = tera::Value::from_serializable(
+            &serde_json::json!({ "title": "A page", "url": "/posts/this/" }),
+        );
         let urls = BTreeMap::from([
             (String::new(), "/".to_owned()),
             ("posts".to_owned(), "/posts/".to_owned()),
@@ -459,5 +538,53 @@ mod tests {
         assert!(error.to_string().contains("outside the content directory"));
         let error = try_render(&[], "[x](../other/notes.md)").unwrap_err();
         assert!(error.to_string().contains("is not an index.md"));
+    }
+
+    #[test]
+    fn footnotes_move_to_the_end_with_links_back() {
+        let html = render_with(
+            &[],
+            "One[^b] and two[^a], and one again[^b].\n\n[^a]: Second.\n\n[^b]: First, with `code`.\n\nAfter.",
+        );
+        assert_eq!(
+            html,
+            "<p>One<sup class=\"footnote-reference\" id=\"fr-b-1\"><a href=\"/posts/this/#fn-b\">[1]</a></sup> \
+             and two<sup class=\"footnote-reference\" id=\"fr-a-1\"><a href=\"/posts/this/#fn-a\">[2]</a></sup>, \
+             and one again<sup class=\"footnote-reference\" id=\"fr-b-2\"><a href=\"/posts/this/#fn-b\">[1]</a></sup>.</p>\n\
+             <p>After.</p>\n\
+             <section class=\"footnotes\">\n<ol class=\"footnotes-list\">\n\
+             <li id=\"fn-b\">\n<p>First, with <code>code</code>. \
+             <a href=\"/posts/this/#fr-b-1\">↩</a> <a href=\"/posts/this/#fr-b-2\">↩</a></p>\n</li>\n\
+             <li id=\"fn-a\">\n<p>Second. <a href=\"/posts/this/#fr-a-1\">↩</a></p>\n</li>\n\
+             </ol>\n</section>\n"
+        );
+    }
+
+    #[test]
+    fn footnotes_nobody_uses_or_defines_leave_no_list() {
+        let html = render_with(&[], "Plain[^missing] text.\n\n[^unused]: Never referenced.");
+        assert_eq!(html, "<p>Plain[^missing] text.</p>\n");
+    }
+
+    #[test]
+    fn a_theme_can_restyle_footnotes() {
+        let html = render_with(
+            &[
+                (
+                    "hooks/footnote_reference.html",
+                    "<a href=\"#n{{ number }}\">*</a>",
+                ),
+                ("hooks/footnote_return.html", "<a href=\"#back\">up</a>"),
+                (
+                    "hooks/footnotes.html",
+                    "<aside>{% for note in notes %}{{ note.number }}: {{ note.text | safe }}{% endfor %}</aside>",
+                ),
+            ],
+            "Text[^x].\n\n[^x]: Note.",
+        );
+        assert_eq!(
+            html,
+            "<p>Text<a href=\"#n1\">*</a>.</p>\n<aside>1: <p>Note. <a href=\"#back\">up</a></p>\n</aside>"
+        );
     }
 }

@@ -7,6 +7,18 @@ use std::path::Path;
 use std::sync::Arc;
 use tera::{Kwargs, State, TeraResult, Value};
 
+pub const FOOTNOTE_HOOKS: [(&str, &str); 3] = [
+    (
+        "hooks/footnote_reference.html",
+        include_str!("hooks/footnote_reference.html"),
+    ),
+    (
+        "hooks/footnote_return.html",
+        include_str!("hooks/footnote_return.html"),
+    ),
+    ("hooks/footnotes.html", include_str!("hooks/footnotes.html")),
+];
+
 pub fn load(
     dir: &Path,
     content_dir: &Path,
@@ -86,6 +98,8 @@ pub fn load(
         ("hooks/image.html", include_str!("hooks/image.html")),
     ])
     .context("loading the built-in templates")?;
+    tera.add_raw_templates(FOOTNOTE_HOOKS)
+        .context("loading the built-in templates")?;
 
     let pattern = dir.join("**/*");
     let pattern = pattern

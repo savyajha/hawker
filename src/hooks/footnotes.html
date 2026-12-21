@@ -1,0 +1,9 @@
+<section class="footnotes">
+<ol class="footnotes-list">
+{%- for note in notes %}
+<li id="fn-{{ note.label }}">
+{{ note.text | safe -}}
+</li>
+{%- endfor %}
+</ol>
+</section>

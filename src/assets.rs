@@ -95,6 +95,7 @@ pub enum Recipe {
         name: String,
         width: u32,
         height: u32,
+        crop: bool,
         encoding: Encoding,
     },
 }
@@ -204,6 +205,18 @@ fn scaled_height(source_width: u32, source_height: u32, width: u32) -> u32 {
     u32::try_from(height).unwrap_or(u32::MAX).max(1)
 }
 
+fn cropped_size(source_width: u32, source_height: u32, width: u32, height: u32) -> (u32, u32) {
+    if width <= source_width && height <= source_height {
+        (width, height)
+    } else if u64::from(source_width) * u64::from(height)
+        <= u64::from(source_height) * u64::from(width)
+    {
+        (source_width, scaled_height(width, height, source_width))
+    } else {
+        (scaled_height(height, width, source_height), source_height)
+    }
+}
+
 fn read_source(path: &Path) -> anyhow::Result<Source> {
     let extension = path
         .extension()
@@ -248,6 +261,7 @@ impl Assets {
         &self,
         source: &Path,
         width: Option<u32>,
+        height: Option<u32>,
         format: Option<Format>,
         settings: &ImageConfig,
     ) -> anyhow::Result<Variant> {
@@ -285,11 +299,20 @@ impl Assets {
                 height: source_height,
             } => {
                 let encoding = Encoding::new(format.unwrap_or(*own), settings);
-                let width = width.unwrap_or(*source_width).min(*source_width);
-                let height = scaled_height(*source_width, *source_height, width);
-                let key = format!("v{CACHE_VERSION}:{width}:{}", encoding.key());
+                let width = width.unwrap_or(*source_width);
+                let crop = height.is_some();
+                let (width, height, size) = if let Some(height) = height {
+                    let (width, height) =
+                        cropped_size(*source_width, *source_height, width, height);
+                    (width, height, format!("{width}x{height}"))
+                } else {
+                    let width = width.min(*source_width);
+                    let height = scaled_height(*source_width, *source_height, width);
+                    (width, height, width.to_string())
+                };
+                let key = format!("v{CACHE_VERSION}:{size}:{}", encoding.key());
                 let name = format!(
-                    "{stem}-{width}.{}.{}",
+                    "{stem}-{size}.{}.{}",
                     hash::short_hash(&[hash.as_bytes(), key.as_bytes()]),
                     encoding.format().extension()
                 );
@@ -305,6 +328,7 @@ impl Assets {
                     name,
                     width,
                     height,
+                    crop,
                     encoding,
                 };
                 (variant, recipe)
@@ -373,7 +397,7 @@ mod tests {
 
     fn image(assets: &Assets, name: &str, width: Option<u32>, format: Option<Format>) -> Variant {
         assets
-            .image(&fixture(name), width, format, &ImageConfig::default())
+            .image(&fixture(name), width, None, format, &ImageConfig::default())
             .unwrap()
     }
 
@@ -455,6 +479,7 @@ mod tests {
             .image(
                 &fixture("wide.png"),
                 Some(100),
+                None,
                 Some(Format::Jpeg),
                 &sharper,
             )
@@ -478,7 +503,7 @@ mod tests {
         let settings = ImageConfig::default();
         for name in ["photo.heic", "notes.pdf", "missing.png"] {
             let error = assets
-                .image(&fixture(name), None, None, &settings)
+                .image(&fixture(name), None, None, None, &settings)
                 .unwrap_err();
             assert!(format!("{error:#}").contains(name));
         }
@@ -505,6 +530,39 @@ mod tests {
             .unwrap();
         let written = std::fs::read_to_string(scratch.join(url.trim_start_matches('/'))).unwrap();
         assert!(written.contains(".part"));
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
+    fn a_height_crops_to_that_shape_without_enlarging() {
+        let assets = Assets::default();
+        let settings = ImageConfig::default();
+        let crop = |width, height| {
+            assets
+                .image(
+                    &fixture("wide.png"),
+                    Some(width),
+                    Some(height),
+                    None,
+                    &settings,
+                )
+                .unwrap()
+        };
+
+        let card = crop(120, 63);
+        assert_eq!((card.width, card.height), (Some(120), Some(63)));
+        assert!(card.url.starts_with("/images/wide-120x63."));
+        assert_ne!(card.url, image(&assets, "wide.png", Some(120), None).url);
+
+        let tall = crop(200, 400);
+        assert_eq!((tall.width, tall.height), (Some(50), Some(100)));
+
+        let scratch = std::env::temp_dir().join(format!("hawker-crop-{}", std::process::id()));
+        assets
+            .build(&scratch, &scratch.join("cache"), false)
+            .unwrap();
+        let written = scratch.join(card.url.trim_start_matches('/'));
+        assert_eq!(image::image_dimensions(written).unwrap(), (120, 63));
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 

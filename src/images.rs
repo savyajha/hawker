@@ -109,9 +109,10 @@ pub fn build(
                 name,
                 width,
                 height,
+                crop,
                 encoding,
                 ..
-            } => to_encode.push((name, *width, *height, *encoding)),
+            } => to_encode.push((name, *width, *height, *crop, *encoding)),
         }
     }
     if to_encode.is_empty() {
@@ -121,8 +122,12 @@ pub fn build(
     let image = open(source).with_context(|| format!("decoding {}", source.display()))?;
     to_encode
         .par_iter()
-        .try_for_each(|&(name, width, height, encoding)| {
-            let resized = image.resize_exact(width, height, FilterType::Lanczos3);
+        .try_for_each(|&(name, width, height, crop, encoding)| {
+            let resized = if crop {
+                image.resize_to_fill(width, height, FilterType::Lanczos3)
+            } else {
+                image.resize_exact(width, height, FilterType::Lanczos3)
+            };
             let bytes = encode(&resized, encoding)
                 .with_context(|| format!("encoding {name} from {}", source.display()))?;
             files::write_atomically(&cached(name), &bytes)?;

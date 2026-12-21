@@ -55,6 +55,12 @@ pub fn load(
         move |kwargs: Kwargs, state: &State| -> TeraResult<Value> {
             let path = kwargs.must_get::<&str>("path")?;
             let width = kwargs.get::<u32>("width")?;
+            let height = kwargs.get::<u32>("height")?;
+            if height.is_some() && width.is_none() {
+                return Err(tera::Error::message(
+                    "image() needs a width when given a height",
+                ));
+            }
             let format = match kwargs.get::<&str>("format")? {
                 Some(name) => Some(Format::parse(name).ok_or_else(|| {
                     tera::Error::message(format!("unknown image format `{name}`"))
@@ -69,7 +75,7 @@ pub fn load(
                 .ok_or_else(|| tera::Error::message("image() is only available on a page"))?;
 
             let variant = assets::resolve(&content_dir, page, path)
-                .and_then(|source| assets.image(&source, width, format, &settings))
+                .and_then(|source| assets.image(&source, width, height, format, &settings))
                 .map_err(|error| tera::Error::message(format!("{error:#}")))?;
             Ok(Value::from_serializable(&variant))
         },

@@ -2,7 +2,8 @@ use anyhow::Context;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-const RESERVED: [&str; 3] = ["kind", "path", "content"];
+const RESERVED: [&str; 4] = ["kind", "path", "content", "reading_time"];
+const WORDS_PER_MINUTE: usize = 200;
 
 type Extra = BTreeMap<String, serde_json::Value>;
 
@@ -39,6 +40,7 @@ pub struct Page {
     pub url: String,
     pub template: String,
     pub content: String,
+    pub reading_time: usize,
     #[serde(flatten)]
     pub meta: Meta,
 }
@@ -213,6 +215,8 @@ impl Page {
         let slug = front_matter.slug.unwrap_or_else(|| name.to_owned());
         let url = front_matter.url.unwrap_or_else(|| default_url(&path, kind));
 
+        let reading_time = body.split_whitespace().count().div_ceil(WORDS_PER_MINUTE);
+
         Ok(Self {
             source,
             body,
@@ -223,6 +227,7 @@ impl Page {
             url,
             template,
             content: String::new(),
+            reading_time,
             meta: front_matter.meta,
         })
     }

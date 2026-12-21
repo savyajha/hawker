@@ -3,7 +3,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const RESERVED: [&str; 4] = ["kind", "path", "content", "reading_time"];
-const WORDS_PER_MINUTE: usize = 200;
+const WORDS_PER_MINUTE: usize = 238;
+
+fn reading_time(body: &str) -> usize {
+    let words: usize = body
+        .split("```")
+        .step_by(2)
+        .map(|prose| prose.split_whitespace().count())
+        .sum();
+    words.div_ceil(WORDS_PER_MINUTE)
+}
 
 type Extra = BTreeMap<String, serde_json::Value>;
 
@@ -215,7 +224,7 @@ impl Page {
         let slug = front_matter.slug.unwrap_or_else(|| name.to_owned());
         let url = front_matter.url.unwrap_or_else(|| default_url(&path, kind));
 
-        let reading_time = body.split_whitespace().count().div_ceil(WORDS_PER_MINUTE);
+        let reading_time = reading_time(&body);
 
         Ok(Self {
             source,
@@ -282,5 +291,17 @@ mod tests {
         assert_eq!(default_template(Kind::Section, &names), Some("list.html"));
         assert_eq!(default_template(Kind::Error, &names), Some("page.html"));
         assert_eq!(default_template(Kind::Leaf, &BTreeSet::new()), None);
+    }
+
+    #[test]
+    fn reading_time_leaves_out_code_blocks() {
+        let prose = "word ".repeat(238);
+        let code = "code ".repeat(500);
+        assert_eq!(reading_time(&prose), 1);
+        assert_eq!(
+            reading_time(&format!("{prose}\n```sh\n{code}\n```\nmore")),
+            2
+        );
+        assert_eq!(reading_time(""), 0);
     }
 }

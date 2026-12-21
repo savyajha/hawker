@@ -5,7 +5,7 @@ use anyhow::Context;
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 
-const SITE_TEMPLATES: [&str; 2] = ["sitemap.xml", "atom.xml"];
+const SITE_TEMPLATES: [&str; 3] = ["sitemap.xml", "atom.xml", "robots.txt"];
 
 fn output_path(output_dir: &Path, url: &str) -> PathBuf {
     let relative = url.trim_start_matches('/');

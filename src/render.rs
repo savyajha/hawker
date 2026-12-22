@@ -3,6 +3,7 @@ use crate::files;
 use crate::site::Site;
 use anyhow::Context;
 use rayon::prelude::*;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const SITE_TEMPLATES: [&str; 3] = ["sitemap.xml", "atom.xml", "robots.txt"];
@@ -43,13 +44,30 @@ pub fn render(
     }
     copy_static(Path::new("static"), output_dir)?;
 
+    let config = tera::Value::from_serializable(config);
+    let converted: Vec<tera::Value> = site
+        .pages
+        .par_iter()
+        .map(tera::Value::from_serializable)
+        .collect();
+    let all_pages = tera::Value::from(converted);
+    let site_value = tera::Value::from(BTreeMap::from([("pages", all_pages.clone())]));
+    let pages = all_pages.as_array().unwrap_or_default();
+
     site.pages
         .par_iter()
-        .try_for_each(|page| -> anyhow::Result<()> {
+        .zip(pages)
+        .try_for_each(|(page, value)| -> anyhow::Result<()> {
+            let members: Vec<tera::Value> = site
+                .members(page)?
+                .into_iter()
+                .map(|index| pages[index].clone())
+                .collect();
             let mut context = tera::Context::new();
-            context.insert("config", config);
-            context.insert("page", page);
-            context.insert("pages", &site.members(page)?);
+            context.insert_value("config", config.clone());
+            context.insert_value("site", site_value.clone());
+            context.insert_value("page", value.clone());
+            context.insert_value("pages", tera::Value::from(members));
 
             let html = tera
                 .render(&page.template, &context)
@@ -58,8 +76,9 @@ pub fn render(
         })?;
 
     let mut context = tera::Context::new();
-    context.insert("config", config);
-    context.insert("pages", &site.pages);
+    context.insert_value("config", config);
+    context.insert_value("site", site_value);
+    context.insert_value("pages", all_pages);
     for name in SITE_TEMPLATES {
         if tera.get_template_names().any(|template| template == name) {
             let text = tera

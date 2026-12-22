@@ -56,8 +56,8 @@ fn render_hook(
     mut context: tera::Context,
     document: &Document,
 ) -> anyhow::Result<String> {
-    context.insert("page", document.page);
-    context.insert("config", &document.hooks.config);
+    context.insert_value("page", document.page.clone());
+    context.insert_value("config", document.hooks.config.clone());
     let template = format!("hooks/{kind}.html");
     document
         .hooks

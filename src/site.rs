@@ -59,9 +59,9 @@ fn default_order(a: &Page, b: &Page) -> Ordering {
 }
 
 impl Site {
-    pub fn members(&self, list: &Page) -> anyhow::Result<Vec<&Page>> {
+    pub fn members(&self, list: &Page) -> anyhow::Result<Vec<usize>> {
         let mut members = Vec::new();
-        for page in &self.pages {
+        for (index, page) in self.pages.iter().enumerate() {
             let belongs = match list.kind {
                 Kind::Home | Kind::Section | Kind::Taxonomy => {
                     page.kind != Kind::Error && page.parent() == Some(list.path.as_str())
@@ -73,7 +73,7 @@ impl Site {
                 Kind::Leaf | Kind::Error => false,
             };
             if belongs {
-                members.push(page);
+                members.push(index);
             }
         }
 
